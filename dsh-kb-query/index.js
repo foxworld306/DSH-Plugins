@@ -3,29 +3,42 @@
  *
  * What this plugin does:
  *  - registers the `kb_search` model tool: the agent searches the session's
- *    active knowledge base and answers grounded in the returned chunks —
- *    standard RAG, results enter the turn as a tool result and NEVER touch
- *    the prompt draft (plan §2.8);
+ *    selected knowledge base(s) — ONE or MORE since the 0.3.0 multi-select —
+ *    and answers grounded in the returned chunks (ranked ACROSS the selected
+ *    KBs) — standard RAG, results enter the turn as a tool result and NEVER
+ *    touch the prompt draft (plan §2.8);
  *  - serves three same-origin routes for the composer chip (browser half,
  *    client.js), all behind the trust fence:
  *      GET  {routePrefix}        KB list → [{id, name, description?}]
- *      POST {routePrefix}/select {sessionId, kbId|null} → {ok:true}
- *      POST {routePrefix}/query  {kbId, query, k?} → {results, truncated, degraded?, reason?} (preview only; degraded present when the
- *        rerank stage fell back to the cosine order)
+ *      POST {routePrefix}/select {sessionId, kbIds: string[]|null} → {ok:true}
+ *        (multi-KB selection; the LEGACY single `kbId` is still accepted —
+ *        a string wraps to [kbId], null/undefined clears the selection)
+ *      POST {routePrefix}/query  {kbIds: string[], query, k?} → {results,
+ *        truncated, degraded?, reason?} (preview only; degraded present
+ *        when the rerank stage fell back to the cosine order AND/OR some
+ *        selected KBs failed: `partial-kb-failure`; legacy single `kbId`
+ *        still accepted)
  *  - resolves every secret (OWUI key, PG DSN, embedding key) from
  *    dsh-credentials PER OPERATION (soft dependency, mirroring the SSO
  *    plugin's sharedSecretRef handling: an unconfigured credential
  *    degrades routes to a structured 503 — no outbound request — and the
  *    tool to a structured backend-error, never a boot failure).
  *
- * Rerank stage (M1b.5): candidate collection (cosine order, `fetchK`) →
- * cross-encoder rerank (bge-reranker-v2-m3, same gateway + key as the
- * embeddings, M0 round-5 contract) → final selection `min(k,
- * topKReranker)`. Triggered only when `rerankEnabled` AND the
- * KB_EMBED_API_KEY credential resolves AND candidates exist; ANY rerank
- * failure degrades to the pure cosine order (result annotated
- * `degraded: "rerank-unavailable"`) — retrieval itself never fails
- * because of the reranker.
+ * Rerank stage (M1b.5 → 0.3.0 multi-KB): per-KB candidate collection
+ * (cosine order, `fetchK` each, ONE shared query embedding) → ONE
+ * cross-encoder rerank over the CONCATENATED pool (bge-reranker-v2-m3,
+ * same gateway + key as the embeddings, M0 round-5 contract — the
+ * cross-encoder ranks chunks across the selected KBs, which is the point
+ * of multi-select) → final selection `min(k, topKReranker)`. Triggered
+ * only when `rerankEnabled` AND the KB_EMBED_API_KEY credential resolves
+ * AND at least one candidate exists; ANY rerank failure degrades to the
+ * concatenated cosine order (result annotated
+ * `degraded: "rerank-unavailable"`), and a PARTIAL per-KB failure (one or
+ * more selected KBs errored while the others retrieved) annotates
+ * `degraded: "partial-kb-failure"` — when both happen at once,
+ * `rerank-unavailable` wins the slot and the reason carries both notes.
+ * An ALL-KBs failure rejects with the first per-KB error (retrieval itself
+ * never fails because of the reranker).
  *
  * KB list / whitelist source of truth (M1b): the static `kbListOverride`
  * list serves BOTH backends — /kb, the /kb/select + /kb/query whitelists,
@@ -42,8 +55,8 @@
  *    identical to the /api gateway fence) and refuses otherwise;
  *  - the trusted-header SSO gate (sibling plugin) wraps all registered
  *    handlers automatically, so it covers these routes with no extra work;
- *  - logs record sid / kbId / query LENGTH / result count / duration —
- *    never chunk content, never the key.
+ *  - logs record sid / kbs (count or ids) / query LENGTH / result count /
+ *    duration — never chunk content, never the key.
  *
  * Backends (M1b): `pgvector` (default — direct document_chunk read via a
  * read-only RLS-limited role; lib/pgvector.js + lib/embed.js) and `owui`
@@ -60,7 +73,7 @@ import { makeKbSearchTool } from "./lib/kb-tool.js";
 import { createPgvectorBackend } from "./lib/pgvector.js";
 import { normalizeKbListOverride, makeIdentityKbListProvider, makeKbListProvider } from "./lib/kb-list.js";
 import { IDENTITY_SOURCES, makeIdentityResolver } from "./lib/identity.js";
-import { RERANK_KEY_REF, RERANK_TIMEOUT_MS, rerankChunks, selectFinal } from "./lib/rerank.js";
+import { RERANK_KEY_REF, RERANK_TIMEOUT_MS, rerankChunks, selectFinal, selectFinalMulti } from "./lib/rerank.js";
 import { embedText } from "./lib/embed.js";
 import { applySettingsBody, validateSettingsBody } from "./lib/settings.js";
 
@@ -212,7 +225,7 @@ export function apply(ctx, config) {
   if (server === undefined && tools === undefined) return;
   const log = ctx.logger("kb-query");
 
-  /** Session → active KB (in-memory; the chip re-arms per render, plan R7). */
+  /** Session → selected KBs (array, in-memory; the chip re-arms per render, plan R7). */
   const state = makeSessionKbState();
 
   /**
@@ -379,61 +392,183 @@ export function apply(ctx, config) {
     return backendCache.pgvector;
   };
 
-  // ── Final selection stage (M1b.5): fetchK → rerank → min(k, topK) ──────
+  // ── Final selection stage (M1b.5 → 0.3.0 multi-KB): fan-out → ONE
+  //    rerank → min(k, topK) ──────────────────────────────────────────────
   // Wraps the raw backend (routes AND the tool retrieve through it):
-  //  - candidates: rawBackend.retrieve(kbId, query, fetchK) — cosine order;
-  //  - rerank: triggered only when `rerankEnabled` AND the KB_EMBED_API_KEY
-  //    credential resolves (the shared embedding-gateway key, per-operation
-  //    resolution — never cached) AND at least one candidate exists;
+  //  - candidates: the backend's multi-KB fan-out — ONE shared query
+  //    embedding, then per-KB top-k (fetchK) in SELECTION order; a failing
+  //    KB never poisons the others (per-KB identity transactions for
+  //    pgvector, per-KB calls for everyone else): its group carries
+  //    {error} instead of {candidates};
+  //  - rerank: ONE cross-encoder pass over the CONCATENATED pool (that is
+  //    the point of multi-KB — chunks rank ACROSS knowledge bases),
+  //    triggered only when `rerankEnabled` AND the KB_EMBED_API_KEY
+  //    credential resolves AND at least one candidate exists;
   //  - final: min(k, topKReranker) chunks. ANY rerank failure degrades to
-  //    the cosine top-k with `degraded: "rerank-unavailable"` + a short
-  //    reason — retrieval itself never fails because of the reranker.
-  // Backend errors (owui-* / pg-* / embed-* / kb-*) pass through UNCHANGED.
+  //    the concatenated cosine order (`degraded: "rerank-unavailable"`);
+  //    a PARTIAL per-KB failure annotates `degraded: "partial-kb-failure"`
+  //    (rerank-unavailable wins the slot when both happen; the reason
+  //    carries both); an ALL-KBs failure rejects with the FIRST per-KB
+  //    error (code passthrough → routes 503 / tool backend-error).
+  // Backend errors (owui-* / pg-* / embed-* / kb-*) pass through UNCHANGED
+  // for the all-failed case only.
+  /**
+   * Rerank trigger for ONE retrieval: `rerankEnabled` AND the gateway key
+   * resolves (policy direct value first, then the KB_EMBED_API_KEY
+   * credential reference — per-operation resolution, never cached) → the
+   * rerank descriptor; otherwise undefined (pure vector order, no fetch).
+   * @returns {Promise<{url: string, model: string, apiKey: string, timeoutMs: number, fetchImpl: Function} | undefined>}
+   */
+  async function resolveRerankTrigger() {
+    const e = eff();
+    if (!e.rerankEnabled) return undefined;
+    // ① policy 直达值 → ② KB_EMBED_API_KEY 凭据引用 → ③ 跳过 rerank
+    const directKey = typeof e.rerankApiKey === "string" ? e.rerankApiKey.trim() : "";
+    const keyHit = directKey === "" ? await resolveCredential(RERANK_KEY_REF) : undefined;
+    const key = directKey !== "" ? directKey : keyHit !== undefined ? keyHit.value : undefined;
+    if (typeof key !== "string" || key === "") return undefined;
+    return {
+      url: e.rerankUrl,
+      model: e.rerankModel,
+      apiKey: key,
+      timeoutMs: RERANK_TIMEOUT_MS,
+      fetchImpl: globalThis.fetch,
+    };
+  }
+
+  /**
+   * Multi-KB fan-out through the CURRENT backend: the native `retrieveMany`
+   * (pgvector — one embedding, per-KB identity txns) or a per-KB
+   * `retrieve` loop (owui, or the fail-soft construction-error stand-in).
+   * Returns one group per id in input order: `{kbId, candidates}` (success)
+   * or `{kbId, error}` (per-KB failure, isolated). A backend-LEVEL failure
+   * (whitelist miss before any KB, the shared embed step) REJECTS — the
+   * caller answers 503 / backend-error as before.
+   * @param {string[]} ids @param {string} query @param {number} k per-KB fetchK
+   * @param {{signal?: AbortSignal, allowedIds?: string[] | Set<string>, email?: string}} ctx
+   * @returns {Promise<Array<{kbId: string, candidates?: Array<object>, error?: {code: string, message: string}}>>}
+   */
+  async function fanOutGroups(ids, query, k, ctx) {
+    const backend = getBackend(eff().backend);
+    if (typeof backend.retrieveMany === "function") {
+      return await backend.retrieveMany(ids, query, k, {
+        signal: ctx.signal,
+        allowedIds: ctx.allowedIds,
+        email: ctx.email,
+      });
+    }
+    // No native multi-KB fan-out: per-KB calls, each failure isolating its
+    // own group (identical isolation semantics to the native path).
+    const groups = [];
+    for (const id of ids) {
+      try {
+        const raw = await backend.retrieve(id, query, k, {
+          signal: ctx.signal,
+          allowedIds: ctx.allowedIds,
+          email: ctx.email,
+        });
+        const candidates = Array.isArray(raw) ? raw : raw?.results ?? [];
+        groups.push({ kbId: id, candidates });
+      } catch (err) {
+        const code =
+          err !== null && typeof err === "object" && typeof err.code === "string" && err.code !== ""
+            ? err.code
+            : "backend-error";
+        const message =
+          err !== null && typeof err === "object" && typeof err.message === "string"
+            ? err.message
+            : "unknown backend error";
+        groups.push({ kbId: id, error: { code, message } });
+      }
+    }
+    return groups;
+  }
+
   const finalBackend = {
     /**
-     * @param {string} kbId
+     * Multi-KB retrieval (0.3.0): per-KB fan-out (fetchK candidates each,
+     * SELECTION order) → ONE rerank over the union → min(k, topKReranker).
+     * @param {string[]} kbIds selected KB ids (order = selection order)
      * @param {string} query
      * @param {number} k per-call chunk cap (original k semantics)
      * @param {{signal?: AbortSignal}} [opts]
-     * @returns {Promise<{results: Array<object>, degraded?: "rerank-unavailable", reason?: string}>}
+     * @returns {Promise<{results: Array<object>, degraded?: "rerank-unavailable"|"partial-kb-failure", reason?: string}>}
+     * @throws {object} the first per-KB error when EVERY selected KB failed
+     *   (code passthrough), or the backend-level error before the fan-out.
      */
-    async retrieve(kbId, query, k, opts) {
+    async retrieveMany(kbIds, query, k, opts) {
       const e = eff();
-      // Personal-KB mode: hand the backend the CURRENT whitelist + identity so
-      // the RLS decision is bound to this one statement. A list/lookup failure
-      // must never break retrieval — the backend then keeps its
-      // construction-time whitelist (the static fallback).
+      const ids = [...new Set((Array.isArray(kbIds) ? kbIds : []).filter((id) => typeof id === "string" && id !== ""))];
+      if (ids.length === 0) return { results: [] };
+      // Personal-KB mode: hand the backend the CURRENT whitelist + identity
+      // so the RLS decision is bound to each per-KB statement. A
+      // list/lookup failure must never break retrieval — the backend then
+      // keeps its construction-time whitelist (the static fallback).
       let allowedIds;
       let email;
+      /** @type {Record<string, string> | undefined} */
+      let nameMap;
       if (identityProvider !== undefined) {
         try {
           const who = await identity.resolve();
           email = who.email;
-          allowedIds = (await listKbs()).map((entry) => entry.id);
+          const visible = await listKbs();
+          allowedIds = visible.map((entry) => entry.id);
+          nameMap = Object.create(null);
+          for (const entry of visible) nameMap[entry.id] = entry.name;
         } catch {
           allowedIds = undefined;
           email = undefined;
         }
       }
-      const candidates = await getBackend(e.backend).retrieve(kbId, query, e.fetchK, { ...opts, allowedIds, email });
-      const pool = Array.isArray(candidates) ? candidates : candidates?.results ?? [];
-      let rerank;
-      if (e.rerankEnabled && pool.length > 0) {
-        // ① policy 直达值 → ② KB_EMBED_API_KEY 凭据引用 → ③ 跳过 rerank
-        const directKey = typeof e.rerankApiKey === "string" ? e.rerankApiKey.trim() : "";
-        const keyHit = directKey === "" ? await resolveCredential(RERANK_KEY_REF) : undefined;
-        const key = directKey !== "" ? directKey : keyHit !== undefined ? keyHit.value : undefined;
-        if (typeof key === "string" && key !== "") {
-          rerank = {
-            url: e.rerankUrl,
-            model: e.rerankModel,
-            apiKey: key,
-            timeoutMs: RERANK_TIMEOUT_MS,
-            fetchImpl: globalThis.fetch,
-          };
+      const groups = await fanOutGroups(ids, query, e.fetchK, {
+        signal: opts?.signal,
+        allowedIds,
+        email,
+      });
+      // Best-effort `kb` attribution: the pgvector backend already tags its
+      // candidates with the static-override names; personal KBs (and any
+      // other backend) get the name back-filled from the CURRENT list.
+      // Chunks that already carry a `kb` are left untouched.
+      if (nameMap === undefined || Object.keys(nameMap).length === 0) {
+        try {
+          const filled = nameMap !== undefined ? nameMap : Object.create(null);
+          for (const entry of await listKbs()) {
+            if (filled[entry.id] === undefined) filled[entry.id] = entry.name;
+          }
+          nameMap = filled;
+        } catch {
+          /* attribution is cosmetic — keep whatever we have */
         }
       }
-      return selectFinal({ candidates: pool, query, k, topK: e.topKReranker, rerank, log, signal: opts?.signal });
+      if (nameMap !== undefined) {
+        for (const group of groups) {
+          if (group === null || typeof group !== "object" || !Array.isArray(group.candidates)) continue;
+          const name = typeof group.kbId === "string" ? nameMap[group.kbId] : undefined;
+          if (typeof name !== "string" || name === "") continue;
+          for (const chunk of group.candidates) {
+            if (chunk !== null && typeof chunk === "object" && (chunk.kb === undefined || chunk.kb === "")) {
+              chunk.kb = name;
+            }
+          }
+        }
+      }
+      const poolSize = groups.reduce(
+        (n, g) => n + (g !== null && typeof g === "object" && Array.isArray(g.candidates) ? g.candidates.length : 0),
+        0
+      );
+      const rerank = poolSize > 0 ? await resolveRerankTrigger() : undefined;
+      return selectFinalMulti({ groups, query, k, topK: e.topKReranker, rerank, log, signal: opts?.signal });
+    },
+    /**
+     * Legacy single-KB entry (pre-0.3.0 wire shape) — delegates to the
+     * multi-KB path with a one-element selection.
+     * @param {string} kbId @param {string} query @param {number} k
+     * @param {{signal?: AbortSignal}} [opts]
+     * @returns {Promise<{results: Array<object>, degraded?: string, reason?: string}>}
+     */
+    async retrieve(kbId, query, k, opts) {
+      return finalBackend.retrieveMany([kbId], query, k, opts);
     },
     /** Settings-page probe for the CURRENT backend (pgvector: SELECT 1; owui: knowledge list). */
     async probe() {
@@ -551,7 +686,7 @@ export function apply(ctx, config) {
       "kb-query: KB list route"
     );
 
-    // ── 2) POST {routePrefix}/select — session → active KB ───────────────
+    // ── 2) POST {routePrefix}/select — session → selected KBs (multi) ───
     ctx.effect(
       () =>
         server.register({
@@ -565,26 +700,43 @@ export function apply(ctx, config) {
             }
             const body = await readJsonBody(req);
             if (body === null) return badRequest(res);
-            const { sessionId, kbId } = body;
+            const { sessionId, kbIds, kbId } = body;
             if (typeof sessionId !== "string" || sessionId === "") return badRequest(res);
-            if (kbId === null || kbId === undefined) {
+            // 0.3.0 multi-select: `kbIds: string[] | null` wins; the LEGACY
+            // single `kbId` is still accepted on the wire (string wraps to
+            // [kbId]). null/absent = clear the selection.
+            let ids;
+            if (kbIds !== undefined) {
+              ids = kbIds === null ? [] : kbIds;
+              if (!Array.isArray(ids)) return badRequest(res);
+            } else if (kbId !== undefined) {
+              ids = kbId === null ? [] : [kbId];
+            } else {
+              return badRequest(res);
+            }
+            if (ids.length > 50 || !ids.every((id) => typeof id === "string" && id !== "")) {
+              return badRequest(res);
+            }
+            ids = [...new Set(ids)];
+            if (ids.length === 0) {
               state.clear(sessionId);
-              log.info(`kb: select session=${sessionId} kbId=null`);
+              log.info(`kb: select session=${sessionId} kbIds=none`);
               return sendJson(res, 200, { ok: true });
             }
-            if (typeof kbId !== "string" || kbId === "") return badRequest(res);
-            // Whitelist: kbId must be a KB that listKbs() currently serves
-            // (the static override, or the OWUI list when the override is empty).
+            // Whitelist: every id must be a KB that listKbs() currently
+            // serves (the static override, or the OWUI list when the
+            // override is empty) — the session selection may never widen
+            // the KB whitelist (the security boundary).
             let kbs;
             try {
               kbs = await listKbs();
             } catch (err) {
               return answerBackendError(err, "list", res);
             }
-            const kb = kbs.find((entry) => entry.id === kbId);
-            if (kb === undefined) return sendJson(res, 400, { error: "kb-unknown" });
-            state.set(sessionId, { id: kb.id, name: kb.name }, kbs.map((entry) => entry.id));
-            log.info(`kb: select session=${sessionId} kbId=${kb.id}`);
+            const known = new Map(kbs.map((entry) => [entry.id, entry]));
+            if (ids.some((id) => !known.has(id))) return sendJson(res, 400, { error: "kb-unknown" });
+            state.set(sessionId, ids.map((id) => ({ id, name: known.get(id).name })), kbs.map((entry) => entry.id));
+            log.info(`kb: select session=${sessionId} kbIds=${ids.join(",")}`);
             sendJson(res, 200, { ok: true });
           },
         }),
@@ -605,8 +757,22 @@ export function apply(ctx, config) {
             }
             const body = await readJsonBody(req);
             if (body === null) return badRequest(res);
-            const { kbId, query } = body;
-            if (typeof kbId !== "string" || kbId === "") return badRequest(res);
+            const { kbIds, kbId, query } = body;
+            // 0.3.0 multi-select: `kbIds: string[]` wins; the LEGACY single
+            // `kbId` is still accepted on the wire.
+            let ids;
+            if (kbIds !== undefined) {
+              ids = kbIds === null ? [] : kbIds;
+              if (!Array.isArray(ids)) return badRequest(res);
+            } else if (kbId !== undefined) {
+              ids = kbId === null ? [] : [kbId];
+            } else {
+              return badRequest(res);
+            }
+            if (ids.length === 0 || ids.length > 50 || !ids.every((id) => typeof id === "string" && id !== "")) {
+              return badRequest(res);
+            }
+            ids = [...new Set(ids)];
             if (typeof query !== "string" || query.trim() === "" || query.length > 500) {
               return badRequest(res);
             }
@@ -617,25 +783,29 @@ export function apply(ctx, config) {
               }
               k = Math.min(Math.floor(body.k), eff().k);
             }
-            // Whitelist: only a KB that listKbs() currently serves (the
-            // static override, or the OWUI list) may be queried.
+            // Whitelist: every id must be a KB that listKbs() currently
+            // serves (the static override, or the OWUI list) — the query
+            // may never widen the KB whitelist (the security boundary).
             let kbs;
             try {
               kbs = await listKbs();
             } catch (err) {
               return answerBackendError(err, "list", res);
             }
-            const kb = kbs.find((entry) => entry.id === kbId);
-            if (kb === undefined) return sendJson(res, 400, { error: "kb-unknown" });
+            const known = new Set(kbs.map((entry) => entry.id));
+            if (ids.some((id) => !known.has(id))) return sendJson(res, 400, { error: "kb-unknown" });
             const started = Date.now();
             try {
-              // Both backends share the same flow: finalBackend.retrieve
-              // (fetchK candidates → rerank → min(k, topKReranker)) returns
-              // {results, degraded?, reason?}; shapeResults applies k /
-              // truncation / budget. Backend-specific errors (owui-* / pg-*
-              // / embed-*) surface via answerBackendError with code
-              // passthrough; a degraded rerank is NOT an error.
-              const retrieval = await finalBackend.retrieve(kbId, query.trim(), k);
+              // Both backends share the same multi-KB flow:
+              // finalBackend.retrieveMany (per-KB fetchK candidates with ONE
+              // shared query embedding, ONE rerank over the union →
+              // min(k, topKReranker)) returns {results, degraded?, reason?};
+              // shapeResults applies k / truncation / budget. Backend
+              // errors (owui-* / pg-* / embed-*) surface via
+              // answerBackendError with code passthrough (all selected KBs
+              // failed); a degraded rerank or a PARTIAL per-KB failure is
+              // NOT an error (the result carries the annotation instead).
+              const retrieval = await finalBackend.retrieveMany(ids, query.trim(), k);
               const chunks = Array.isArray(retrieval) ? retrieval : retrieval?.results ?? [];
               const shaped = shapeResults(chunks, {
                 k,
@@ -643,7 +813,7 @@ export function apply(ctx, config) {
                 budget: config.contextBudget,
               });
               log.info(
-                `kb: query kbId=${kbId} queryChars=${query.length} k=${k} results=${shaped.results.length} truncated=${shaped.truncated}${retrieval?.degraded ? " rerank=degraded" : ""} ms=${Date.now() - started}`
+                `kb: query kbIds=${ids.length} queryChars=${query.length} k=${k} results=${shaped.results.length} truncated=${shaped.truncated}${retrieval?.degraded ? ` degraded=${retrieval.degraded}` : ""} ms=${Date.now() - started}`
               );
               const response = { results: shaped.results, truncated: shaped.truncated };
               if (retrieval !== null && typeof retrieval === "object" && !Array.isArray(retrieval) && retrieval.degraded) {

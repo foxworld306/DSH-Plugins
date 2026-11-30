@@ -121,6 +121,11 @@ export function shapeResults(raw, limits) {
     if (chunk !== null && typeof chunk === "object" && typeof chunk.source === "string" && chunk.source !== "") {
       item.source = chunk.source;
     }
+    // KB attribution (multi-select, 0.3.0): the name of the knowledge base
+    // this chunk came from (set by the backend / final selection stage).
+    if (chunk !== null && typeof chunk === "object" && typeof chunk.kb === "string" && chunk.kb !== "") {
+      item.kb = chunk.kb;
+    }
     const score =
       chunk !== null && typeof chunk === "object" &&
       typeof chunk.score === "number" && Number.isFinite(chunk.score) &&
@@ -153,16 +158,17 @@ export function shapeResults(raw, limits) {
  * a finite number inside 0..1 — an out-of-range distance is omitted,
  * never converted or relabeled.
  *
- * `kbName` is accepted for signature symmetry with the spec; chunks do
- * not carry the KB name (the tool result's `kb` field comes from the
- * session state snapshot instead) — it is currently unused.
+ * `kbName` (multi-select, 0.3.0): when a non-empty display name is given,
+ * each chunk carries `kb: kbName` so a merged multi-KB result stays
+ * attributable per knowledge base (the tool result's `kbs` field lists
+ * the searched names; the per-chunk `kb` names the origin).
  *
  * The output is then fed to the EXISTING `shapeResults` (k cap / per-chunk
  * cut / budget logic — not reimplemented here).
  *
  * @param {unknown} rows pgvector rows `[{id, collectionName, text, vmetadata, dist}]`
- * @param {{kbName?: string}} [meta] reserved
- * @returns {Array<{text: string, source?: string, score?: number}>}
+ * @param {{kbName?: string}} [meta] the KB display name to attribute (omitted when absent)
+ * @returns {Array<{text: string, source?: string, score?: number, kb?: string}>}
  */
 export function shapePgvectorRows(rows, { kbName } = {}) {
   if (!Array.isArray(rows)) return [];
@@ -185,6 +191,9 @@ export function shapePgvectorRows(rows, { kbName } = {}) {
     }
     const chunk = { text };
     if (source !== undefined) chunk.source = source;
+    // Multi-select attribution (0.3.0): tag the chunk with its KB name so a
+    // merged cross-KB result stays attributable (omitted when no name).
+    if (typeof kbName === "string" && kbName !== "") chunk.kb = kbName;
     if (typeof row.dist === "number" && Number.isFinite(row.dist)) {
       const score = 1 - row.dist;
       if (score >= 0 && score <= 1) chunk.score = score;

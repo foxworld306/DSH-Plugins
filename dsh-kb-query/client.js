@@ -5,10 +5,13 @@
  * The chip sits in `conversation.input.left` (beside the Workspace Write
  * access-mode chip). All traffic goes to the same-origin /kb* routes — the
  * browser never sees the OWUI URL or any key (host half owns those).
- * State: localStorage["dsh-kb-query.v1"] = {kbId, kbName} (browser-level
- * memory of the choice); on every mount the remembered choice re-arms the
- * host's per-session mapping via POST /kb/select (fire-and-forget; a host
- * restart loses the map and this is the self-heal, plan R7).
+ * State: localStorage["dsh-kb-query.v2"] = {kbIds: string[], kbNames:
+ * Record<string,string>} (browser-level memory of the MULTI-SELECT choice,
+ * 0.3.0; the legacy v1 single {kbId, kbName} is read once as a migration
+ * fallback and its key dropped); on every mount the remembered choice
+ * re-arms the host's per-session mapping via POST /kb/select
+ * (fire-and-forget; a host restart loses the map and this is the self-heal,
+ * plan R7).
  * No polling, no store subscriptions — the chip reads the InputZone props
  * snapshot only; requests happen on dropdown open / preview actions.
  */
@@ -21,7 +24,9 @@ window.__ModuleLoader__.load({
     const react = require("react");
     const e = react.createElement;
 
-    const STORAGE_KEY = "dsh-kb-query.v1";
+    /** v2 = multi-KB selection (0.3.0); v1 = the legacy single-KB shape. */
+    const STORAGE_KEY = "dsh-kb-query.v2";
+    const STORAGE_KEY_V1 = "dsh-kb-query.v1";
     /** Same-origin host routes (routePrefix defaults to /kb). */
     const ROUTE_LIST = "/kb";
     const ROUTE_SELECT = "/kb/select";
@@ -52,6 +57,7 @@ window.__ModuleLoader__.load({
       ".kbq-chevron{color:var(--dsw-alias-label-tertiary);font-size:10px}" +
       ".kbq-menu{z-index:100;box-sizing:border-box;min-width:240px;border:1px solid var(--dsw-alias-border-l2,#ffffff1f);background:var(--dsw-specific-menu,var(--dsw-alias-bg-layer-3,#262629));-webkit-backdrop-filter:var(--dsw-menu-backdrop-filter,blur(40px) saturate(150%));backdrop-filter:var(--dsw-menu-backdrop-filter,blur(40px) saturate(150%));--dsh-scrollbar-thumb:var(--dsw-alias-scrollbar-bg-l2);--dsh-scrollbar-thumb-hover:var(--dsw-alias-scrollbar-hover-l2);max-width:min(400px,100vw - 32px);max-height:min(420px,100vh - 140px);box-shadow:var(--dsw-shadow-lv3,0 0 1px 0 #0003,0 12px 32px 0 #00000014);border-radius:12px;flex-direction:column;gap:1px;margin:0;padding:4px;overflow:auto;position:absolute;bottom:calc(100% + 5px);left:0}" +
       ".kbq-section{color:var(--dsw-alias-label-tertiary);flex:none;padding:6px 8px 2px;font-size:11px;line-height:16px}" +
+      ".kbq-hint{color:var(--dsw-alias-label-tertiary);flex:none;padding:2px 8px;font-size:11px;line-height:16px}" +
       ".kbq-row{box-sizing:border-box;width:100%;min-height:30px;cursor:pointer;background:0 0;border:0;border-radius:8px;align-items:center;gap:8px;padding:6px 8px;font-size:13px;line-height:18px;color:var(--dsw-alias-label-primary);display:flex}" +
       ".kbq-row:hover{background:var(--dsw-alias-fill-l2)}" +
       ".kbq-rowMuted{color:var(--dsw-alias-label-tertiary)}" +
@@ -93,6 +99,7 @@ window.__ModuleLoader__.load({
       ".kbq-kbcardTitle{font-weight:600}" +
       ".kbq-kbcardQuery{min-width:0;max-width:320px;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;color:var(--dsw-alias-label-secondary)}" +
       ".kbq-kbcardMeta{color:var(--dsw-alias-label-tertiary);font-size:11px}" +
+      ".kbq-kbcardReason{color:var(--dsw-alias-label-tertiary);font-size:11px;line-height:16px;padding:2px 8px}" +
       ".kbq-kbchunk{cursor:pointer;border:1px solid var(--dsw-alias-border-l2);border-radius:6px;padding:3px 8px}" +
       ".kbq-kbchunk:hover{background:var(--dsw-alias-fill-l2)}" +
       ".kbq-kbchunkHead{display:flex;align-items:center;gap:8px}" +
@@ -110,9 +117,11 @@ window.__ModuleLoader__.load({
     const zh = {
       "chip.label": "知识库",
       "chip.open": "选择知识库",
+      "chip.count": "{count} 个知识库",
       "chip.degraded": "知识库后端不可用（未配置或不可达）",
       "menu.aria": "知识库",
       "menu.select": "选择",
+      "menu.multi": "可多选，点击切换选中",
       "menu.preview": "预览检索",
       "menu.close": "关闭知识库",
       "menu.empty": "未找到知识库",
@@ -164,15 +173,18 @@ window.__ModuleLoader__.load({
       "card.noData": "无结果数据",
       "card.resultsUnit": "条结果",
       "card.degraded": "重排降级",
+      "card.partial": "部分知识库失败",
       "card.errorDetail": "后端错误（模型已收到错误状态）"
     };
     /** English dictionary, key-identical to the Chinese source of truth. */
     const en = {
       "chip.label": "KB",
       "chip.open": "Choose a knowledge base",
+      "chip.count": "{count} KBs",
       "chip.degraded": "KB backend unavailable (not configured or unreachable)",
       "menu.aria": "Knowledge base",
       "menu.select": "Select",
+      "menu.multi": "Multi-select: click to toggle each KB",
       "menu.preview": "Preview retrieval",
       "menu.close": "Turn off knowledge base",
       "menu.empty": "No knowledge bases found",
@@ -224,28 +236,61 @@ window.__ModuleLoader__.load({
       "card.noData": "No result data",
       "card.resultsUnit": "results",
       "card.degraded": "rerank degraded",
+      "card.partial": "some knowledge bases failed",
       "card.errorDetail": "Backend error (the model received the error state)"
     };
 
-    // ── localStorage state (browser-level memory of the choice) ────────────
-    /** @returns {{kbId: string, kbName?: string} | null} */
+    // ── localStorage state (browser-level memory of the MULTI-SELECT
+    //    choice) ───────────────────────────────────────────────────────────
+    /**
+     * @returns {{kbIds: string[], kbNames: Record<string, string>} | null}
+     *   The v2 value first; the legacy v1 single-KB value is migrated on
+     *   read (kbId → [kbId]) and the v1 key is dropped by writeStored.
+     */
     function readStored() {
       try {
         const raw = window.localStorage.getItem(STORAGE_KEY);
-        if (raw === null) return null;
-        const parsed = JSON.parse(raw);
-        return parsed !== null && typeof parsed === "object" && typeof parsed.kbId === "string" && parsed.kbId !== ""
-          ? { kbId: parsed.kbId, ...(typeof parsed.kbName === "string" ? { kbName: parsed.kbName } : {}) }
-          : null;
+        if (raw !== null) {
+          const parsed = JSON.parse(raw);
+          if (
+            parsed !== null &&
+            typeof parsed === "object" &&
+            Array.isArray(parsed.kbIds) &&
+            parsed.kbIds.length > 0 &&
+            parsed.kbIds.every((id) => typeof id === "string" && id !== "") &&
+            parsed.kbNames !== null &&
+            typeof parsed.kbNames === "object" &&
+            !Array.isArray(parsed.kbNames)
+          ) {
+            return { kbIds: parsed.kbIds, kbNames: parsed.kbNames };
+          }
+        }
+        // v1 migration: the legacy single {kbId, kbName}.
+        const rawV1 = window.localStorage.getItem(STORAGE_KEY_V1);
+        if (rawV1 !== null) {
+          const parsed = JSON.parse(rawV1);
+          if (parsed !== null && typeof parsed === "object" && typeof parsed.kbId === "string" && parsed.kbId !== "") {
+            const names = {};
+            names[parsed.kbId] =
+              typeof parsed.kbName === "string" && parsed.kbName !== "" ? parsed.kbName : parsed.kbId;
+            return { kbIds: [parsed.kbId], kbNames: names };
+          }
+        }
+        return null;
       } catch {
         return null;
       }
     }
-    /** @param {{kbId: string, kbName?: string} | null} value */
+    /** @param {{kbIds: string[], kbNames: Record<string, string>} | null} value */
     function writeStored(value) {
       try {
-        if (value === null) window.localStorage.removeItem(STORAGE_KEY);
-        else window.localStorage.setItem(STORAGE_KEY, JSON.stringify(value));
+        if (value === null) {
+          window.localStorage.removeItem(STORAGE_KEY);
+          window.localStorage.removeItem(STORAGE_KEY_V1);
+        } else {
+          window.localStorage.setItem(STORAGE_KEY, JSON.stringify(value));
+          window.localStorage.removeItem(STORAGE_KEY_V1);
+        }
       } catch {
         // storage unavailable (private mode) — the chip still works in-session
       }
@@ -333,7 +378,7 @@ window.__ModuleLoader__.load({
       react.useEffect(() => {
         const remembered = readStored();
         if (remembered === null || typeof sessionId !== "string" || sessionId === "") return;
-        postJson(ROUTE_SELECT, { sessionId: sessionId, kbId: remembered.kbId }).catch(warn("re-arm select failed"));
+        postJson(ROUTE_SELECT, { sessionId: sessionId, kbIds: remembered.kbIds }).catch(warn("re-arm select failed"));
       }, [sessionId]);
 
       // Close on outside mousedown (rows select on mousedown, so their
@@ -365,13 +410,27 @@ window.__ModuleLoader__.load({
         if (open) loadList();
       }, [open]);
 
-      const pick = (kb) => {
-        const next = { kbId: kb.id, ...(typeof kb.name === "string" ? { kbName: kb.name } : {}) };
+      // 0.3.0 multi-select: a row click TOGGLES the KB (the menu stays open
+      // so the user can pick more); an empty selection = nothing selected.
+      const toggle = (kb) => {
+        const current = stored !== null && Array.isArray(stored.kbIds) ? stored.kbIds : [];
+        const nextIds = current.includes(kb.id)
+          ? current.filter((id) => id !== kb.id)
+          : current.concat([kb.id]);
+        const names = {};
+        if (stored !== null && stored.kbNames !== null && stored.kbNames !== undefined) {
+          for (const id of current) {
+            if (typeof stored.kbNames[id] === "string") names[id] = stored.kbNames[id];
+          }
+        }
+        if (!nextIds.includes(kb.id) && typeof kb.name === "string" && kb.name !== "") {
+          names[kb.id] = kb.name;
+        }
+        const next = nextIds.length > 0 ? { kbIds: nextIds, kbNames: names } : null;
         writeStored(next);
         setStored(next);
-        setOpen(false);
         if (typeof sessionId !== "string" || sessionId === "") return;
-        postJson(ROUTE_SELECT, { sessionId: sessionId, kbId: kb.id }).catch((err) => {
+        postJson(ROUTE_SELECT, { sessionId: sessionId, kbIds: nextIds.length > 0 ? nextIds : null }).catch((err) => {
           setDegraded(true);
           warn("select failed")(err);
         });
@@ -382,7 +441,7 @@ window.__ModuleLoader__.load({
         setStored(null);
         setOpen(false);
         if (typeof sessionId !== "string" || sessionId === "") return;
-        postJson(ROUTE_SELECT, { sessionId: sessionId, kbId: null }).catch(warn("close select failed"));
+        postJson(ROUTE_SELECT, { sessionId: sessionId, kbIds: null }).catch(warn("close select failed"));
       };
 
       const readComposerDraft = () => {
@@ -422,7 +481,7 @@ window.__ModuleLoader__.load({
         const draft = readComposerDraft();
         setPreview({
           query: draft,
-          status: stored !== null && stored.kbId !== undefined ? "idle" : "no-kb",
+          status: stored !== null && Array.isArray(stored.kbIds) && stored.kbIds.length > 0 ? "idle" : "no-kb",
           results: [],
           truncated: false,
           error: ""
@@ -434,7 +493,7 @@ window.__ModuleLoader__.load({
         const query = preview.query.trim();
         if (query === "" || preview.status === "loading") return;
         setPreview({ ...preview, status: "loading" });
-        postJson(ROUTE_QUERY, { kbId: stored.kbId, query: query })
+        postJson(ROUTE_QUERY, { kbIds: stored.kbIds, query: query })
           .then((data) => {
             setPreview({
               query: query,
@@ -457,9 +516,26 @@ window.__ModuleLoader__.load({
         if (triggerRef.current !== null) triggerRef.current.focus();
       };
 
-      const selected = stored !== null && stored.kbId !== undefined;
-      const label = selected ? stored.kbName ?? t("chip.label") : t("chip.label");
-      const triggerTitle = degraded ? t("chip.degraded") : selected ? stored.kbName ?? "" : t("chip.open");
+      const selectedIds = stored !== null && Array.isArray(stored.kbIds) ? stored.kbIds : [];
+      const selected = selectedIds.length > 0;
+      const singleName =
+        selectedIds.length === 1 && stored !== null && stored.kbNames !== null && stored.kbNames !== undefined
+          ? stored.kbNames[selectedIds[0]]
+          : undefined;
+      const label = !selected
+        ? t("chip.label")
+        : selectedIds.length === 1
+          ? typeof singleName === "string" && singleName !== ""
+            ? singleName
+            : t("chip.label")
+          : t("chip.count", { count: String(selectedIds.length) });
+      const triggerTitle = degraded
+        ? t("chip.degraded")
+        : selected
+          ? selectedIds.length === 1
+            ? (typeof singleName === "string" && singleName !== "" ? singleName : "")
+            : t("chip.count", { count: String(selectedIds.length) })
+          : t("chip.open");
 
       const previewPanel =
         preview !== null
@@ -499,14 +575,20 @@ window.__ModuleLoader__.load({
                     preview.status === "error" ? e("div", { className: "kbq-error", key: "pe" }, t("preview.error", { error: preview.error })) : null,
                     preview.status === "ok" && preview.results.length === 0 ? e("div", { className: "kbq-error", key: "pn2" }, t("preview.none")) : null,
                     preview.status === "ok"
-                      ? preview.results.map((r, i) =>
-                          e("div", { className: "kbq-chunk", key: "c" + i }, [
-                            e("div", { className: "kbq-chunkText", key: "ct" }, typeof r === "object" && r !== null ? r.text : ""),
-                            typeof r === "object" && r !== null && typeof r.source === "string" && r.source !== ""
-                              ? e("div", { className: "kbq-chunkSource", key: "cs" }, t("source") + ": " + r.source)
-                              : null
-                          ])
-                        )
+                      ? preview.results.map((r, i) => {
+                          const isObj = typeof r === "object" && r !== null;
+                          let srcLine =
+                            isObj && typeof r.source === "string" && r.source !== ""
+                              ? t("source") + ": " + r.source
+                              : "";
+                          if (isObj && typeof r.kb === "string" && r.kb !== "") {
+                            srcLine = srcLine === "" ? r.kb : srcLine + " · " + r.kb;
+                          }
+                          return e("div", { className: "kbq-chunk", key: "c" + i }, [
+                            e("div", { className: "kbq-chunkText", key: "ct" }, isObj ? r.text : ""),
+                            srcLine !== "" ? e("div", { className: "kbq-chunkSource", key: "cs" }, srcLine) : null
+                          ]);
+                        })
                       : null,
                     preview.status === "ok" && preview.truncated ? e("div", { className: "kbq-error", key: "ptt" }, t("resultsTruncated")) : null
                   ]
@@ -538,27 +620,32 @@ window.__ModuleLoader__.load({
           open
             ? e("div", { className: "kbq-menu", role: "menu", "aria-label": t("menu.aria") }, [
                 e("div", { className: "kbq-section", key: "sec" }, t("menu.select")),
+                e("div", { className: "kbq-hint", key: "secHint" }, t("menu.multi")),
                 list.status === "loading" ? e("div", { className: "kbq-error", key: "st" }, t("preview.running")) : null,
                 list.status === "error"
                   ? e("button", { className: "kbq-row kbq-rowMuted", key: "err", type: "button", onMouseDown: loadList }, t("menu.loadError"))
                   : null,
                 list.status === "ok" && list.kbs.length === 0 ? e("div", { className: "kbq-error", key: "emp" }, t("menu.empty")) : null,
-                list.kbs.map((kb) =>
-                  e(
+                list.kbs.map((kb) => {
+                  const id = typeof kb === "object" && kb !== null ? kb.id : "";
+                  const name = typeof kb === "object" && kb !== null ? kb.name : "";
+                  const checked = id !== "" && selectedIds.includes(id);
+                  return e(
                     "button",
                     {
-                      className: "kbq-row" + (stored !== null && stored.kbId === kb.id ? " kbq-rowCurrent" : ""),
-                      key: typeof kb === "object" && kb !== null ? kb.id : "kb",
+                      className: "kbq-row" + (checked ? " kbq-rowCurrent" : ""),
+                      key: id !== "" ? id : "kb",
                       type: "button",
-                      role: "menuitem",
-                      onMouseDown: () => pick(kb)
+                      role: "menuitemcheckbox",
+                      "aria-checked": checked,
+                      onMouseDown: () => toggle(kb)
                     },
                     [
-                      e("span", { className: "kbq-rowLabel", title: typeof kb === "object" && kb !== null ? kb.name : "" }, typeof kb === "object" && kb !== null ? kb.name : ""),
-                      stored !== null && stored.kbId === kb.id ? e("span", { className: "kbq-check", key: "ck" }, "✓") : null
+                      e("span", { className: "kbq-check" + (checked ? " kbq-checkOn" : ""), key: "ck" }, checked ? "☑" : "☐"),
+                      e("span", { className: "kbq-rowLabel", title: name }, name)
                     ]
-                  )
-                ),
+                  );
+                }),
                 e("hr", { className: "kbq-sep", key: "sep" }),
                 e("button", { className: "kbq-row", key: "pv", type: "button", role: "menuitem", onMouseDown: openPreview }, t("menu.preview")),
                 e(
@@ -844,6 +931,21 @@ window.__ModuleLoader__.load({
     }
 
     // ── kb_search tool-call card (keyed tool.call.toolview entry) ─────────
+    /**
+     * The chunk's source line for the tool card: `source · kb` when the
+     * chunk names its knowledge base (multi-KB, 0.3.0); `source` or `kb`
+     * alone; "—" when the chunk carries neither.
+     * @param {any} chunk
+     * @returns {string}
+     */
+    function chunkSourceLabel(chunk) {
+      const isObj = chunk !== null && typeof chunk === "object";
+      const src = isObj && typeof chunk.source === "string" && chunk.source !== "" ? chunk.source : "";
+      const kb = isObj && typeof chunk.kb === "string" && chunk.kb !== "" ? chunk.kb : "";
+      if (src !== "" && kb !== "") return src + " · " + kb;
+      if (kb !== "") return kb;
+      return src !== "" ? src : "—";
+    }
     /** Parse the kb_search result text (one JSON text block) defensively. */
     function parseKbOutcome(text) {
       if (typeof text !== "string" || text === "") return null;
@@ -939,7 +1041,7 @@ window.__ModuleLoader__.load({
                   ? t("card.error")
                   : outcome === null
                     ? t("card.noData")
-                    : `${results.length} ${t("card.resultsUnit")}${outcome.degraded === "rerank-unavailable" ? " · " + t("card.degraded") : ""}`
+                    : `${results.length} ${t("card.resultsUnit")}${outcome.degraded === "rerank-unavailable" ? " · " + t("card.degraded") : outcome.degraded === "partial-kb-failure" ? " · " + t("card.partial") : ""}`
             )
           ]),
           open && outcome !== null
@@ -965,7 +1067,7 @@ window.__ModuleLoader__.load({
                       e(
                         "span",
                         { className: "kbq-kbchunkSrc", key: "s" },
-                        r !== null && typeof r === "object" && typeof r.source === "string" && r.source !== "" ? r.source : "—"
+                        chunkSourceLabel(r)
                       ),
                       e("span", { className: "kbq-chevron", key: "cv" }, expanded === i ? "▴" : "▾")
                     ]),
@@ -975,6 +1077,9 @@ window.__ModuleLoader__.load({
                   ]
                 )
               )
+            : null,
+          open && outcome !== null && typeof outcome.reason === "string" && outcome.reason !== ""
+            ? e("div", { className: "kbq-kbcardReason", key: "rs" }, outcome.reason)
             : null,
           done && isError ? e("div", { className: "kbq-kbcardErr", key: "e" }, t("card.errorDetail")) : null
         ]

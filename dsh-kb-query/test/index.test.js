@@ -19,7 +19,7 @@ import { makeKbSearchTool, KB_SEARCH_TOOL_NAME, QUERY_MAX_CHARS } from "../lib/k
 import { embedText, zeroPad, toVectorLiteral } from "../lib/embed.js";
 import { createPgvectorBackend } from "../lib/pgvector.js";
 import { normalizeKbListOverride, makeKbListProvider } from "../lib/kb-list.js";
-import { rerankChunks, selectFinal, RERANK_DEGRADED, RERANK_DOC_MAX_CHARS } from "../lib/rerank.js";
+import { rerankChunks, selectFinal, selectFinalMulti, RERANK_DEGRADED, RERANK_DOC_MAX_CHARS } from "../lib/rerank.js";
 import { validateSettingsBody, applySettingsBody } from "../lib/settings.js";
 
 // ── fence ──────────────────────────────────────────────────────────────────
@@ -316,41 +316,51 @@ test("shapeKbList: array, wrapper, name fallback, dedupe, malformed", () => {
 
 // ── state ──────────────────────────────────────────────────────────────────
 
-test("state: per-session isolation", () => {
+test("state: per-session isolation (multi-KB arrays)", () => {
   const st = makeSessionKbState();
-  st.set("s1", { id: "kb-a", name: "A" });
-  st.set("s2", { id: "kb-b", name: "B" });
-  assert.deepEqual(st.get("s1"), { id: "kb-a", name: "A" });
-  assert.deepEqual(st.get("s2"), { id: "kb-b", name: "B" });
+  st.set("s1", [{ id: "kb-a", name: "A" }, { id: "kb-b", name: "B" }]);
+  st.set("s2", [{ id: "kb-c" }]);
+  assert.deepEqual(st.get("s1"), { ids: ["kb-a", "kb-b"], names: { "kb-a": "A", "kb-b": "B" } });
+  assert.deepEqual(st.get("s2"), { ids: ["kb-c"], names: { "kb-c": "kb-c" } });
   assert.equal(st.size, 2);
 });
 
 test("state: whitelist validation (array and Set forms)", () => {
   const st = makeSessionKbState();
-  assert.throws(() => st.set("s1", { id: "kb-x", name: "X" }, ["kb-a", "kb-b"]));
-  st.set("s1", { id: "kb-a", name: "A" }, new Set(["kb-a", "kb-b"]));
-  assert.deepEqual(st.get("s1"), { id: "kb-a", name: "A" });
+  assert.throws(() => st.set("s1", [{ id: "kb-x", name: "X" }], ["kb-a", "kb-b"]));
+  assert.throws(() => st.set("s1", [{ id: "kb-a" }, { id: "kb-x" }], new Set(["kb-a", "kb-b"])));
+  st.set("s1", [{ id: "kb-a", name: "A" }, { id: "kb-b" }], new Set(["kb-a", "kb-b"]));
+  assert.deepEqual(st.get("s1"), { ids: ["kb-a", "kb-b"], names: { "kb-a": "A", "kb-b": "kb-b" } });
 });
 
-test("state: null clears; name falls back to id; clear/clearAll", () => {
+test("state: null/[] clears; name falls back to id; dedupe keeps first entry + order; clear/clearAll", () => {
   const st = makeSessionKbState();
-  st.set("s1", { id: "kb-a", name: "A" });
+  st.set("s1", [{ id: "kb-a", name: "A" }]);
   st.set("s1", null);
   assert.equal(st.get("s1"), null);
   assert.equal(st.size, 0);
-  st.set("s1", { id: "kb-a" });
-  assert.equal(st.get("s1").name, "kb-a", "missing name falls back to the id");
+  st.set("s1", [{ id: "kb-a", name: "A" }, { id: "kb-b" }]);
+  st.set("s1", []);
+  assert.equal(st.get("s1"), null, "an empty array clears the selection");
+  assert.equal(st.size, 0);
+  st.set("s1", [{ id: "kb-a", name: "A" }, { id: "kb-b" }]);
+  assert.deepEqual(st.get("s1"), { ids: ["kb-a", "kb-b"], names: { "kb-a": "A", "kb-b": "kb-b" } }, "missing name falls back to the id");
+  st.set("s1", [{ id: "kb-b" }, { id: "kb-a", name: "A" }, { id: "kb-b", name: "B2" }]);
+  assert.deepEqual(st.get("s1"), { ids: ["kb-b", "kb-a"], names: { "kb-b": "B2", "kb-a": "A" } }, "duplicate ids keep the FIRST position; the first non-empty name found wins");
   st.clear("s1");
   assert.equal(st.size, 0);
-  st.set("s1", { id: "kb-a", name: "A" });
+  st.set("s1", [{ id: "kb-a", name: "A" }]);
   st.clearAll();
   assert.equal(st.size, 0);
 });
 
 test("state: malformed input throws; non-string session reads null", () => {
   const st = makeSessionKbState();
-  assert.throws(() => st.set("", { id: "a" }));
-  assert.throws(() => st.set("s1", { id: "" }));
+  assert.throws(() => st.set("", [{ id: "a" }]));
+  assert.throws(() => st.set("s1", [{ id: "" }]));
+  assert.throws(() => st.set("s1", [{ name: "no id" }]));
+  assert.throws(() => st.set("s1", [{ id: 5 }]));
+  assert.throws(() => st.set("s1", { id: "kb-a" }), /must be an array/, "the old single-object shape is refused");
   assert.equal(st.set("s1", null, ["x"]), true, "null clears even when a whitelist is given");
   assert.equal(st.get(123), null);
   assert.equal(st.get(undefined), null);
@@ -360,22 +370,29 @@ test("state: malformed input throws; non-string session reads null", () => {
 
 const LIMITS = { k: 8, maxChunkChars: 1200, budget: 6000 };
 
-/** A test backend: "boom" rejects with a coded error, otherwise two chunks. */
+/**
+ * A test backend: "boom" rejects with a coded error, otherwise each requested
+ * KB answers with two canonical chunks (carrying the `kb` attribution).
+ */
 function okBackend(received) {
   return {
     kind: "test",
-    /** @param {string} kbId @param {string} query @param {number} k */
-    async retrieve(kbId, query, k) {
-      if (received !== undefined) received.push({ kbId, query, k });
+    /** @param {string[]} kbIds @param {string} query @param {number} k */
+    async retrieveMany(kbIds, query, k) {
+      if (received !== undefined) received.push({ kbIds, query, k });
       if (query === "boom") {
         const e = new Error("backend exploded");
         e.code = "owui-error:500";
         throw e;
       }
-      return [
-        { text: `result for ${query} in ${kbId}`, source: "doc.pdf", score: 0.91 },
-        { text: "second chunk" },
-      ];
+      const chunks = [];
+      for (const kbId of kbIds) {
+        chunks.push(
+          { text: `result for ${query} in ${kbId}`, source: "doc.pdf", score: 0.91, kb: kbId },
+          { text: `second chunk in ${kbId}`, kb: kbId }
+        );
+      }
+      return chunks;
     },
   };
 }
@@ -408,7 +425,7 @@ test("kb-tool: no active KB → no-kb-selected with a hint", async () => {
 
 test("kb-tool: backend throw → backend-error JSON, never throws", async () => {
   const st = makeSessionKbState();
-  st.set("s1", { id: "kb-1", name: "KB One" });
+  st.set("s1", [{ id: "kb-1", name: "KB One" }]);
   const { execute } = makeKbSearchTool({ backend: okBackend(), state: st, limits: LIMITS });
   const out = await execute({ query: "boom" }, makeExec({ agent: { session: { id: "s1" } } }));
   assert.deepEqual(out, { status: "backend-error", code: "owui-error:500", message: "backend exploded" });
@@ -416,11 +433,11 @@ test("kb-tool: backend throw → backend-error JSON, never throws", async () => 
 
 test("kb-tool: happy path → canonical ok JSON (source kept, second score omitted)", async () => {
   const st = makeSessionKbState();
-  st.set("s1", { id: "kb-1", name: "KB One" });
+  st.set("s1", [{ id: "kb-1", name: "KB One" }]);
   const { execute } = makeKbSearchTool({ backend: okBackend(), state: st, limits: LIMITS });
   const out = await execute({ query: "what is the policy" }, makeExec({ agent: { session: { id: "s1" } } }));
   assert.equal(out.status, "ok");
-  assert.equal(out.kb, "KB One");
+  assert.deepEqual(out.kbs, ["KB One"]);
   assert.equal(out.results.length, 2);
   assert.equal(out.results[0].source, "doc.pdf");
   assert.equal(out.results[0].score, 0.91);
@@ -430,7 +447,7 @@ test("kb-tool: happy path → canonical ok JSON (source kept, second score omitt
 
 test("kb-tool: per-session isolation (s2 sees no KB while s1 does)", async () => {
   const st = makeSessionKbState();
-  st.set("s1", { id: "kb-1", name: "KB One" });
+  st.set("s1", [{ id: "kb-1", name: "KB One" }]);
   const { execute } = makeKbSearchTool({ backend: okBackend(), state: st, limits: LIMITS });
   const out = await execute({ query: "hi" }, makeExec({ agent: { session: { id: "s2" } } }));
   assert.equal(out.status, "no-kb-selected");
@@ -439,7 +456,7 @@ test("kb-tool: per-session isolation (s2 sees no KB while s1 does)", async () =>
 test("kb-tool: k clamped to the configured cap", async () => {
   const received = [];
   const st = makeSessionKbState();
-  st.set("s1", { id: "kb-1", name: "KB One" });
+  st.set("s1", [{ id: "kb-1", name: "KB One" }]);
   const { execute } = makeKbSearchTool({ backend: okBackend(received), state: st, limits: { k: 4, maxChunkChars: 100, budget: 500 } });
   const out = await execute({ query: "hi", k: 50 }, makeExec({ agent: { session: { id: "s1" } } }));
   assert.equal(out.status, "ok");
@@ -448,7 +465,7 @@ test("kb-tool: k clamped to the configured cap", async () => {
 
 test("kb-tool: invalid args → canonical error (empty / overlong / bad k)", async () => {
   const st = makeSessionKbState();
-  st.set("s1", { id: "kb-1", name: "KB One" });
+  st.set("s1", [{ id: "kb-1", name: "KB One" }]);
   const { execute } = makeKbSearchTool({ backend: okBackend(), state: st, limits: LIMITS });
   const exec = makeExec({ agent: { session: { id: "s1" } } });
   await assert.rejects(() => execute({ query: "   " }, exec), /query/);
@@ -460,14 +477,14 @@ test("kb-tool: invalid args → canonical error (empty / overlong / bad k)", asy
 test("kb-tool: backend throw with a stable code → backend-error with code passthrough", async () => {
   const pg = {
     kind: "pgvector",
-    retrieve() {
+    retrieveMany() {
       const e = new Error("kb DSN credential is not configured");
       e.code = "pg-not-configured";
       return Promise.reject(e);
     },
   };
   const st = makeSessionKbState();
-  st.set("s1", { id: "kb-1", name: "KB One" });
+  st.set("s1", [{ id: "kb-1", name: "KB One" }]);
   const { execute } = makeKbSearchTool({ backend: pg, state: st, limits: LIMITS });
   const out = await execute({ query: "hi" }, makeExec({ agent: { session: { id: "s1" } } }));
   assert.equal(out.status, "backend-error");
@@ -492,12 +509,12 @@ test("kb-tool: definition is a register-ready raw ToolDefinition", () => {
   assert.match(content[0].text, /no-kb-selected/);
 });
 
-test("kb-tool: M1b.5 object-shaped retrieve (rerank wrapper) → degraded/reason pass-through; bare arrays still work", async () => {
+test("kb-tool: M1b.5 object-shaped retrieveMany (rerank wrapper) → degraded/reason pass-through; bare arrays still work", async () => {
   const st = makeSessionKbState();
-  st.set("s1", { id: "kb-1", name: "KB One" });
+  st.set("s1", [{ id: "kb-1", name: "KB One" }]);
   const wrapperBackend = {
     kind: "pgvector",
-    async retrieve() {
+    async retrieveMany() {
       return {
         results: [{ text: "c1", source: "s.pdf", score: 0.0459 }, { text: "c2", score: 0.006 }],
         degraded: "rerank-unavailable",
@@ -508,19 +525,58 @@ test("kb-tool: M1b.5 object-shaped retrieve (rerank wrapper) → degraded/reason
   const { execute } = makeKbSearchTool({ backend: wrapperBackend, state: st, limits: LIMITS });
   const out = await execute({ query: "hi" }, makeExec({ agent: { session: { id: "s1" } } }));
   assert.equal(out.status, "ok");
+  assert.deepEqual(out.kbs, ["KB One"]);
   assert.equal(out.degraded, "rerank-unavailable");
   assert.equal(out.reason, "rerank endpoint responded 502");
   assert.equal(out.results.length, 2, "degraded retrieval still returns the cosine top-k");
   // A bare-array backend must keep working (both shapes accepted).
-  const bare = { kind: "owui", async retrieve() { return [{ text: "x", score: 0.7 }]; } };
+  const bare = { kind: "owui", async retrieveMany() { return [{ text: "x", score: 0.7 }]; } };
   const st2 = makeSessionKbState();
-  st2.set("s2", { id: "kb-2", name: "KB Two" });
+  st2.set("s2", [{ id: "kb-2", name: "KB Two" }]);
   const out2 = await makeKbSearchTool({ backend: bare, state: st2, limits: LIMITS }).execute(
     { query: "hi" },
     makeExec({ agent: { session: { id: "s2" } } })
   );
   assert.equal(out2.status, "ok");
+  assert.deepEqual(out2.kbs, ["KB Two"]);
   assert.ok(!("degraded" in out2), "no degraded flag on the plain path");
+});
+
+test("kb-tool: multi-KB selection → kbs in selection order, per-chunk kb attribution", async () => {
+  const st = makeSessionKbState();
+  st.set("s1", [{ id: "kb-1", name: "KB One" }, { id: "kb-2", name: "KB Two" }]);
+  const received = [];
+  const { execute } = makeKbSearchTool({ backend: okBackend(received), state: st, limits: LIMITS });
+  const out = await execute({ query: "hi" }, makeExec({ agent: { session: { id: "s1" } } }));
+  assert.equal(out.status, "ok");
+  assert.deepEqual(out.kbs, ["KB One", "KB Two"], "display names in selection order");
+  assert.deepEqual(received[0].kbIds, ["kb-1", "kb-2"], "the backend receives the id list");
+  assert.equal(out.results.length, 4, "two chunks per selected KB");
+  assert.equal(out.results[0].kb, "kb-1");
+  assert.equal(out.results[3].kb, "kb-2");
+  assert.ok(!("degraded" in out));
+});
+
+test("kb-tool: partial-kb-failure degraded + reason pass-through", async () => {
+  const st = makeSessionKbState();
+  st.set("s1", [{ id: "kb-1", name: "KB One" }, { id: "kb-2", name: "KB Two" }]);
+  const partialBackend = {
+    kind: "pgvector",
+    async retrieveMany() {
+      return {
+        results: [{ text: "c1", score: 0.5, kb: "kb-1" }],
+        degraded: "partial-kb-failure",
+        reason: "1 of 2 knowledge bases failed (pg-error)",
+      };
+    },
+  };
+  const { execute } = makeKbSearchTool({ backend: partialBackend, state: st, limits: LIMITS });
+  const out = await execute({ query: "hi" }, makeExec({ agent: { session: { id: "s1" } } }));
+  assert.equal(out.status, "ok");
+  assert.deepEqual(out.kbs, ["KB One", "KB Two"], "the full selection is still reported");
+  assert.equal(out.degraded, "partial-kb-failure");
+  assert.equal(out.reason, "1 of 2 knowledge bases failed (pg-error)");
+  assert.equal(out.results.length, 1, "the surviving KB's chunks are served");
 });
 
 // ── embed (M1b) ────────────────────────────────────────────────────────────
@@ -845,6 +901,106 @@ test("rerank: documents are truncated to RERANK_DOC_MAX_CHARS (defensive)", asyn
   assert.equal(body.documents[0].length, RERANK_DOC_MAX_CHARS, "overlong doc truncated before the wire");
 });
 
+// ── selectFinalMulti (0.3.0 multi-KB final selection) ──────────────────────
+
+test("selectFinalMulti: ONE rerank over the concatenated union (cross-KB ranking)", async () => {
+  const groups = [
+    { kbId: "kb-a", candidates: [{ text: "A1", score: 0.9, kb: "kb-a" }, { text: "A2", score: 0.5, kb: "kb-a" }] },
+    { kbId: "kb-b", candidates: [{ text: "B1", score: 0.8, kb: "kb-b" }] },
+  ];
+  // Union order is A1, A2, B1 — the endpoint ranks B1 (from kb-b) highest.
+  const { fn, calls } = rerankFetch({
+    body: {
+      results: [
+        { index: 2, relevance_score: 0.99 },
+        { index: 0, relevance_score: 0.55 },
+        { index: 1, relevance_score: 0.2 },
+      ],
+    },
+  });
+  const out = await selectFinalMulti({
+    groups,
+    query: "q",
+    k: 8,
+    topK: 5,
+    rerank: { url: "https://gw.test/v1/rerank", model: "m", apiKey: "key", fetchImpl: fn },
+  });
+  assert.equal(calls.length, 1, "exactly ONE rerank request for the whole union");
+  const body = JSON.parse(calls[0].init.body);
+  assert.deepEqual(body.documents, ["A1", "A2", "B1"], "the union pool in selection order");
+  assert.ok(!("degraded" in out));
+  assert.deepEqual(out.results.map((c) => c.text), ["B1", "A1", "A2"], "cross-KB: the top chunk comes from the second KB");
+  assert.deepEqual(out.results.map((c) => c.score), [0.99, 0.55, 0.2]);
+  assert.deepEqual(out.results.map((c) => c.kb), ["kb-b", "kb-a", "kb-a"], "per-chunk attribution survives the re-rank");
+});
+
+test("selectFinalMulti: partial failure isolates the broken group (cosine order, coded reason)", async () => {
+  const groups = [
+    { kbId: "kb-a", candidates: [{ text: "A1", score: 0.9, kb: "kb-a" }, { text: "A2", score: 0.5, kb: "kb-a" }] },
+    { kbId: "kb-b", error: { code: "pg-error", message: "boom b" } },
+  ];
+  const out = await selectFinalMulti({ groups, query: "q", k: 5, topK: 5, rerank: null });
+  assert.equal(out.results.length, 2, "only the surviving group's candidates");
+  assert.deepEqual(out.results.map((c) => c.text), ["A1", "A2"], "cosine order kept within the survivor");
+  assert.equal(out.degraded, "partial-kb-failure");
+  assert.equal(out.reason, "1 of 2 knowledge bases failed (pg-error)");
+});
+
+test("selectFinalMulti: every group failed → re-throws the first error with its code", async () => {
+  const groups = [
+    { kbId: "kb-a", error: { code: "pg-unreachable", message: "conn refused" } },
+    { kbId: "kb-b", error: { code: "pg-error", message: "boom b" } },
+  ];
+  await assert.rejects(
+    () => selectFinalMulti({ groups, query: "q", k: 5, topK: 5 }),
+    (err) => err.code === "pg-unreachable" && /conn refused/.test(err.message),
+    "the FIRST group's error is surfaced unchanged (code passthrough)"
+  );
+});
+
+test("selectFinalMulti: empty pool → {results: []} without a rerank call", async () => {
+  const { fn, calls } = rerankFetch({ body: { results: [] } });
+  const out = await selectFinalMulti({
+    groups: [{ kbId: "kb-a", candidates: [] }, { kbId: "kb-b", candidates: [] }],
+    query: "q",
+    k: 5,
+    topK: 5,
+    rerank: { url: "u", model: "m", apiKey: "k", fetchImpl: fn },
+  });
+  assert.equal(calls.length, 0, "no rerank call for an empty pool");
+  assert.deepEqual(out, { results: [] });
+});
+
+test("selectFinalMulti: rerank degrade + partial failure → rerank-unavailable wins, reason carries both", async () => {
+  const groups = [
+    { kbId: "kb-a", candidates: [{ text: "A1", score: 0.9, kb: "kb-a" }] },
+    { kbId: "kb-b", error: { code: "pg-dim-mismatch", message: "boom b" } },
+  ];
+  const { fn } = rerankFetch({ ok: false, status: 503 });
+  const out = await selectFinalMulti({
+    groups,
+    query: "q",
+    k: 5,
+    topK: 5,
+    rerank: { url: "https://gw.test/v1/rerank", model: "m", apiKey: "key", fetchImpl: fn },
+    log: { warn() {} },
+  });
+  assert.equal(out.degraded, RERANK_DEGRADED, "the more severe degrade wins the slot");
+  assert.match(out.reason, /rerank endpoint responded 503/);
+  assert.match(out.reason, /1 of 2 knowledge bases failed \(pg-dim-mismatch\)/);
+  assert.deepEqual(out.results.map((c) => c.text), ["A1"], "cosine order preserved on the double degrade");
+});
+
+test("selectFinalMulti: error group without a code falls back to backend-error in the reason", async () => {
+  const groups = [
+    { kbId: "kb-a", candidates: [{ text: "A1", score: 0.9 }] },
+    { kbId: "kb-b", error: { message: "plain" } },
+  ];
+  const out = await selectFinalMulti({ groups, query: "q", k: 5, topK: 5 });
+  assert.equal(out.degraded, "partial-kb-failure");
+  assert.equal(out.reason, "1 of 2 knowledge bases failed (backend-error)");
+});
+
 // ── pgvector backend (M1b, fake pool) ──────────────────────────────────────
 
 /**
@@ -860,6 +1016,9 @@ test("rerank: documents are truncated to RERANK_DOC_MAX_CHARS (defensive)", asyn
  * @param {{code?: string, message?: string, times?: number}} [opts.searchReject]
  *   make the top-k query reject N times (default: always) with this pg
  *   error (default message: "different vector dimensions 1536 and 768")
+ * @param {Set<string>} [opts.rejectCollections] per-KB failure injection:
+ *   the top-k query for a collection in this set ALWAYS rejects with a
+ *   dimension-mismatch error (code 22000) — for retrieveMany isolation
  */
 function fakePool(opts = {}) {
   const queries = [];
@@ -882,6 +1041,11 @@ function fakePool(opts = {}) {
         return { rows: [{ dim: opts.catalogDim ?? 1532 }] };
       }
       if (/SET default_transaction_read_only/.test(text)) return { rows: [] };
+      if (/^SELECT id,/.test(text) && opts.rejectCollections !== undefined && opts.rejectCollections.has(params?.[1])) {
+        const err = new Error("different vector dimensions 1536 and 768");
+        err.code = "22000";
+        throw err;
+      }
       if (searchRejectsLeft > 0) {
         searchRejectsLeft--;
         const err = new Error(opts.searchReject.message ?? "different vector dimensions 1536 and 768");
@@ -1213,11 +1377,94 @@ test("pgvector: retrieve → canonical chunks (probe-faithful source coalesce, d
   });
   const chunks = await backend.retrieve("kb-a", "q", 5);
   assert.equal(chunks.length, 2);
-  assert.deepEqual(chunks[0], { text: "t1", source: "Handbook · p.12", score: 0.6 });
-  assert.deepEqual(chunks[1], { text: "t2", source: "file abc12345 · p.7" });
+  assert.deepEqual(chunks[0], { text: "t1", source: "Handbook · p.12", score: 0.6, kb: "KB A" });
+  assert.deepEqual(chunks[1], { text: "t2", source: "file abc12345 · p.7", kb: "KB A" });
   assert.ok(!("score" in chunks[1]), "out-of-range dist → score omitted, never relabeled");
   const select = pool.queries.find((q) => q.text.startsWith("SELECT id,"));
   assert.equal(select.params[0].split(",").length, 1536, "the 768-dim gateway vector was zero-padded to the stored dim");
+  await backend.close();
+});
+
+test("pgvector: retrieveMany → ONE embed for N KBs, per-KB kb attribution, selection-order groups", async () => {
+  let embedCalls = 0;
+  const pool = fakePool({
+    rows: [{ id: "r1", collection_name: "kb-a", text: "t1", vmetadata: { title: "Handbook", page: 12 }, dist: 0.4 }],
+  });
+  const backend = createPgvectorBackend({
+    config: { ...PG_CONFIG, kbListOverride: [{ id: "kb-a", name: "A" }, { id: "kb-b", name: "B" }] },
+    resolveCredential: async () => ({ value: "postgres://u:fakepw@db.example/db" }),
+    poolFactory: async () => pool,
+    fetchImpl: (url) => { embedCalls++; return embedFetchOk(Array.from({ length: 768 }, () => 0.5))(url); },
+  });
+  const groups = await backend.retrieveMany(["kb-a", "kb-b"], "q", 3, { allowedIds: new Set(["kb-a", "kb-b"]) });
+  assert.equal(embedCalls, 1, "ONE shared query embedding for the whole multi-KB search");
+  assert.deepEqual(groups.map((g) => g.kbId), ["kb-a", "kb-b"], "one group per requested KB, in selection order");
+  assert.ok(Array.isArray(groups[0].candidates) && Array.isArray(groups[1].candidates));
+  assert.deepEqual(groups[0].candidates, [{ text: "t1", source: "Handbook · p.12", score: 0.6, kb: "A" }], "the KB display name is tagged on every chunk");
+  assert.deepEqual(groups[1].candidates, [{ text: "t1", source: "Handbook · p.12", score: 0.6, kb: "B" }], "the second KB's chunks carry the second KB's name");
+  const selects = pool.queries.filter((q) => q.text.startsWith("SELECT id,"));
+  assert.equal(selects.length, 2, "one top-k per KB");
+  assert.equal(selects[0].params[1], "kb-a");
+  assert.equal(selects[1].params[1], "kb-b");
+  await backend.close();
+});
+
+test("pgvector: retrieveMany isolates a failing KB (healthy group survives, coded error group)", async () => {
+  const pool = fakePool({
+    rows: [{ id: "r1", collection_name: "kb-a", text: "t1", vmetadata: null, dist: 0.4 }],
+    rejectCollections: new Set(["kb-b"]),
+  });
+  const backend = createPgvectorBackend({
+    config: { ...PG_CONFIG, kbListOverride: [{ id: "kb-a", name: "A" }, { id: "kb-b", name: "B" }] },
+    resolveCredential: async () => ({ value: "postgres://u:fakepw@db.example/db" }),
+    poolFactory: async () => pool,
+    fetchImpl: embedFetchOk(Array.from({ length: 768 }, () => 0.5)),
+    log: { warn() {}, error() {} },
+  });
+  const groups = await backend.retrieveMany(["kb-a", "kb-b"], "q", 3, { allowedIds: new Set(["kb-a", "kb-b"]) });
+  assert.equal(groups.length, 2, "the broken KB does not take down the rest");
+  assert.equal(groups[0].kbId, "kb-a");
+  assert.equal(groups[0].candidates.length, 1, "the healthy KB still answers");
+  assert.ok(!("candidates" in groups[1]), "the failed group carries no candidates");
+  assert.equal(groups[1].kbId, "kb-b");
+  assert.equal(groups[1].error.code, "pg-dim-mismatch", "the per-KB error keeps its stable code");
+  assert.ok(typeof groups[1].error.message === "string" && groups[1].error.message !== "");
+  await backend.close();
+});
+
+test("pgvector: retrieveMany → kb-not-whitelisted before the embed (fail-fast)", async () => {
+  let embedCalls = 0;
+  let built = 0;
+  const backend = createPgvectorBackend({
+    config: { ...PG_CONFIG, kbListOverride: [{ id: "kb-a", name: "A" }, { id: "kb-b", name: "B" }] },
+    resolveCredential: async () => ({ value: "postgres://u:fakepw@db.example/db" }),
+    poolFactory: async () => { built++; return fakePool(); },
+    fetchImpl: (url) => { embedCalls++; return embedFetchOk([0.1])(url); },
+  });
+  await assert.rejects(
+    () => backend.retrieveMany(["kb-a", "kb-evil"], "q", 3, { allowedIds: new Set(["kb-a", "kb-b"]) }),
+    (err) => err.code === "kb-not-whitelisted"
+  );
+  assert.equal(embedCalls, 0, "no outbound embed call");
+  assert.equal(built, 0, "no pool built");
+});
+
+test("pgvector: retrieveMany normalizes ids (empty → [] without embed/connect; duplicates collapse)", async () => {
+  const pool = fakePool({ rows: [] });
+  const backend = createPgvectorBackend({
+    config: { ...PG_CONFIG, kbListOverride: [{ id: "kb-a", name: "A" }, { id: "kb-b", name: "B" }] },
+    resolveCredential: async () => ({ value: "postgres://u:fakepw@db.example/db" }),
+    poolFactory: async () => pool,
+    fetchImpl: embedFetchOk(Array.from({ length: 768 }, () => 0.5)),
+  });
+  assert.deepEqual(
+    await backend.retrieveMany([], "q", 3, { allowedIds: new Set(["kb-a", "kb-b"]) }),
+    [],
+    "empty id list → no groups, no embed, no connect"
+  );
+  assert.equal(pool.connects, 0);
+  const groups = await backend.retrieveMany(["kb-a", "kb-a", "kb-b"], "q", 3, { allowedIds: new Set(["kb-a", "kb-b"]) });
+  assert.deepEqual(groups.map((g) => g.kbId), ["kb-a", "kb-b"], "duplicates collapse, selection order preserved");
   await backend.close();
 });
 
@@ -1437,12 +1684,12 @@ test("pgvector: probe() without the DSN credential → pg-not-configured (defaul
 test("kb-tool: limits.k may be a () => number read per call", async () => {
   const calls = [];
   const backend = {
-    retrieve: async (kbId, query, k) => {
+    retrieveMany: async (kbIds, query, k) => {
       calls.push(k);
-      return [{ text: "t", source: "s", score: 0.9 }];
+      return kbIds.map((kbId) => ({ text: "t", source: "s", score: 0.9, kb: kbId }));
     },
   };
-  const state = { get: () => ({ id: "kb-a", name: "A" }) };
+  const state = { get: () => ({ ids: ["kb-a"], names: { "kb-a": "A" } }) };
   let kNow = 8;
   const tool = makeKbSearchTool({
     backend,

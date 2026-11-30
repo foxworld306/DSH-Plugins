@@ -3,22 +3,23 @@
 Company knowledge-base (RAG) access for a dsh web profile — two halves:
 
 - **Host** (`index.js` + `lib/`): registers the `kb_search` model tool (the
-  agent retrieves the session's active KB and answers grounded in the
-  chunks; results enter the turn as a tool result and never touch the
-  prompt draft) and serves three same-origin, trust-fenced routes for the
-  composer chip:
+  agent retrieves the session's active knowledge base(s) — one or more,
+  since 0.3.0 — and answers grounded in the chunks; results enter the turn
+  as a tool result and never touch the prompt draft) and serves three
+  same-origin, trust-fenced routes for the composer chip:
 
   | Route | Method | Body | Response |
   |---|---|---|---|
   | `/kb` | GET | — | `[{id, name, description?}]` (static override, else 30 s cache) |
-  | `/kb/select` | POST | `{sessionId, kbId\|null}` | `{ok:true}` |
-  | `/kb/query` | POST | `{kbId, query, k?}` | `{results:[{text, source?, score?}], truncated, degraded?, reason?}` (preview only; `degraded` present when the rerank stage fell back to the cosine order) |
+  | `/kb/select` | POST | `{sessionId, kbIds: string[]\|null}` (legacy single `kbId` still accepted) | `{ok:true}` |
+  | `/kb/query` | POST | `{kbIds: string[], query, k?}` (legacy single `kbId` still accepted) | `{results:[{text, source?, score?, kb?}], truncated, degraded?, reason?}` (preview only; `degraded` is `rerank-unavailable` when the rerank stage fell back to the cosine order, `partial-kb-failure` when some selected KBs failed) |
 
 - **Browser** (`client.js`): a “知识库” chip in the composer tool row
-  (`conversation.input.left`, beside the Workspace Write chip) — pick a KB,
-  preview a retrieval (pure display, no draft insertion), or turn it off.
-  All traffic is same-origin `/kb*`; the browser never sees the OWUI URL,
-  the PG DSN, or any key.
+  (`conversation.input.left`, beside the Workspace Write chip) — pick ONE
+  OR MORE KBs (checkbox multi-select since 0.3.0; the chip label shows the
+  single name or the count), preview a retrieval (pure display, no draft
+  insertion), or turn it off. All traffic is same-origin `/kb*`; the
+  browser never sees the OWUI URL, the PG DSN, or any key.
 
 **Backends (M1b).** `backend: pgvector` (the default) reads the OWUI-owned
 `document_chunk` table directly: embed the query (OpenAI-compatible
@@ -53,6 +54,21 @@ ANY rerank failure (non-200, 5 s timeout, bad JSON, missing `results`,
 out-of-range index) degrades to the pure cosine top-k and annotates the
 result with `degraded: "rerank-unavailable"` + a short reason — a broken
 reranker never fails the retrieval itself.
+
+**Multi-KB retrieval (0.3.0).** When a session selects several knowledge
+bases, retrieval fans out per KB — each KB contributes its own `fetchK`
+cosine top-k — sharing ONE query embedding (the query vector is identical
+across collections), then concatenates the candidates in selection order
+and runs ONE rerank over the union (a cross-encoder ranks chunks ACROSS
+knowledge bases — a single global ranking, not N independent top-k lists)
+before returning `min(k, topKReranker)`. A KB that fails is isolated: its
+group is skipped, the survivors carry the load, and the result is
+annotated `degraded: "partial-kb-failure"` + a reason (when the rerank
+stage degrades at the same time, `rerank-unavailable` wins the `degraded`
+slot and the reason carries both notes). When EVERY selected KB fails, the
+retrieval fails with the first KB's error, exactly like the single-KB
+path. Each served chunk also carries its origin in a `kb` field, and the
+tool result lists the selected KB names in a `kbs` field.
 
 Design & mechanism facts: `docs/kb-query-plugin-plan.md` (this repo).
 
@@ -182,11 +198,16 @@ node test/index.test.js
 
 Pure-module unit tests only (fence / owui client with mocked
 `globalThis.fetch` / embedding client + `zeroPad` + `toVectorLiteral` /
-rerank stage `rerankChunks` + `selectFinal` with mocked fetch (normal /
-non-200 degrade / out-of-range-index degrade / timeout / incomplete
-scoring / trigger matrix / `min(k, topK)` clamp) / pgvector backend with a
-fake pool / KB-list provider whitelist matrix /
-normalize truncation-budget matrix incl. `shapePgvectorRows` / state /
+rerank stage `rerankChunks` + `selectFinal` + `selectFinalMulti` (0.3.0
+multi-KB final selection: one rerank over the concatenated union, partial
+KB-failure isolation, all-failed re-throw with code passthrough,
+double-degrade precedence) with mocked fetch (normal / non-200 degrade /
+out-of-range-index degrade / timeout / incomplete scoring / trigger matrix
+/ `min(k, topK)` clamp) / pgvector backend with a fake pool (incl.
+`retrieveMany`: one shared embed across KBs, per-KB `kb` attribution,
+per-KB failure isolation, whitelist fail-fast) / KB-list provider
+whitelist matrix / normalize truncation-budget matrix incl.
+`shapePgvectorRows` / session state (multi-KB array API, 0.3.0) /
 `kb_search` execute incl. the `degraded` pass-through). `index.js` is
 deliberately outside the test surface: its host dependencies resolve only
 inside a dsh profile.
@@ -200,8 +221,9 @@ browser-issued request (loopback Host):
 
 ```powershell
 curl http://127.0.0.1:3080/kb
-curl -X POST http://127.0.0.1:3080/kb/select -H "content-type: application/json" -d '{"sessionId":"demo","kbId":"85a173a4-af87-4a70-b91a-a3bf9e3bda59"}'
-curl -X POST http://127.0.0.1:3080/kb/query -H "content-type: application/json" -d '{"kbId":"85a173a4-af87-4a70-b91a-a3bf9e3bda59","query":"SUEZ 的设备维护管理体系包含哪些核心内容与流程？","k":4}'
+# select ONE or MORE KBs (0.3.0; the legacy single "kbId" is still accepted):
+curl -X POST http://127.0.0.1:3080/kb/select -H "content-type: application/json" -d '{"sessionId":"demo","kbIds":["85a173a4-af87-4a70-b91a-a3bf9e3bda59","71dfcd55-6f09-4c39-a698-e29eaf398b1a"]}'
+curl -X POST http://127.0.0.1:3080/kb/query -H "content-type: application/json" -d '{"kbIds":["85a173a4-af87-4a70-b91a-a3bf9e3bda59","71dfcd55-6f09-4c39-a698-e29eaf398b1a"],"query":"SUEZ 的设备维护管理体系包含哪些核心内容与流程？","k":4}'
 ```
 
 ## Security boundary
@@ -216,9 +238,11 @@ curl -X POST http://127.0.0.1:3080/kb/query -H "content-type: application/json" 
   a re-deciding Origin refuses.
 - The trusted-header SSO gate (sibling plugin), when mounted, wraps every
   registered handler — these routes are gated automatically.
-- `/kb/select` and `/kb/query` only accept a `kbId` that `listKbs()`
+- `/kb/select` and `/kb/query` only accept KB ids that `listKbs()`
   currently serves (static override, else the OWUI knowledge list) —
-  `kb-unknown` otherwise.
+  `kb-unknown` otherwise. A selection carries at most 50 ids, and the
+  whitelist is re-checked at EVERY layer: the session state, both routes,
+  and the pgvector backend (per KB, before any connection).
 - pgvector defense in depth: (1) the app-level whitelist refuses any
   non-listed `kbId` with `kb-not-whitelisted` BEFORE any connection;
   (2) every search runs `SET default_transaction_read_only = on` on its
@@ -241,7 +265,12 @@ dimension mismatch that persists after the one re-probe + retry);
 `400 bad-request` / `kb-unknown`, `403 forbidden` (fence), `405
 method-not-allowed`. A rerank failure is NOT an error: the response / tool
 result stays 200/`ok` and carries `degraded: "rerank-unavailable"` + a
-short reason instead.
+short reason instead. Neither is the multi-KB `partial-kb-failure` (0.3.0)
+— some selected knowledge bases failed, the survivors are still served,
+and the `ok` result is annotated with `degraded: "partial-kb-failure"` +
+a reason. It is a RESULT ANNOTATION, not an error code: only when EVERY
+selected KB fails does the retrieval surface an error (the first KB's
+real code, e.g. `pg-unreachable`).
 
 ## 与 OWUI 差异 (Differences vs OWUI, M1b.5 A/B evidence)
 
@@ -297,6 +326,6 @@ backend to `owui` once OWUI ≥ 0.9.5 is deployed.
   `source|file_name|filename`. Scores survive only inside 0..1 — a cosine
   distance is omitted rather than relabeled as a similarity (same policy
   for the pgvector `dist` → `1 - dist`).
-- The session → KB map is host-process memory: a `dsh web` restart loses it
-  until the chip re-arms the session (automatic on the next composer
-  render).
+- The session → KBs map is host-process memory: a `dsh web` restart loses
+  it until the chip re-arms the session (automatic on the next composer
+  render, re-sending the FULL selection).

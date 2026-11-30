@@ -1,70 +1,93 @@
 /**
- * dsh-kb-query — session → active knowledge base map (pure, in-memory).
+ * dsh-kb-query — session → active knowledge-base SET map (pure, in-memory).
  *
- * The host keeps one entry per session id, holding the KB id + display-name
- * snapshot the user picked in the composer. Per-session isolation is the
- * whole point: one session on KB A and another on KB B never see each
- * other's mapping. The browser half re-arms the current session on every
- * render (localStorage + POST /kb/select), so a host restart loses at most
- * one render's selection and self-heals (plan R7).
+ * The host keeps one entry per session id, holding the SET of KB ids +
+ * display-name snapshots the user picked in the composer (multi-select
+ * since 0.3.0: one session may search several knowledge bases at once —
+ * retrieval fans out over the set and the rerank stage ranks the union).
+ * Per-session isolation is the whole point: one session on {A, B} and
+ * another on {C} never see each other's mapping. The browser half re-arms
+ * the current session on every render (localStorage + POST /kb/select),
+ * so a host restart loses at most one render's selection and self-heals
+ * (plan R7).
  */
 
 /**
- * @typedef {{id: string, name: string}} ActiveKb
- *   id — the KB identifier (the OWUI UUID; the retrieval collection_name);
- *   name — display-name snapshot (falls back to the id when absent).
+ * @typedef {{ids: string[], names: Record<string, string>}} ActiveKbSet
+ *   ids — the selected KB identifiers in selection order (the OWUI UUIDs;
+ *   the retrieval collection_names);
+ *   names — display-name snapshots keyed by id (fall back to the id when
+ *   absent).
  */
 
 /**
  * @returns {{
- *   set: (sessionId: string, kb: {id: string, name?: string} | null, allowedIds?: string[] | Set<string>) => boolean,
- *   get: (sessionId: string | unknown) => ActiveKb | null,
+ *   set: (sessionId: string, kbs: Array<{id: string, name?: string}> | null, allowedIds?: string[] | Set<string>) => boolean,
+ *   get: (sessionId: string | unknown) => ActiveKbSet | null,
  *   clear: (sessionId: string) => void,
  *   clearAll: () => void,
  *   size: number,
  * }}
  */
 export function makeSessionKbState() {
-  /** @type {Map<string, ActiveKb>} */
+  /** @type {Map<string, ActiveKbSet>} */
   const map = new Map();
   return {
     /**
-     * Set (or clear, with null) a session's active KB.
+     * Set (or clear, with null / an empty list) a session's active KB set.
      * @param {string} sessionId
-     * @param {{id: string, name?: string} | null} kb
-     * @param {string[] | Set<string>} [allowedIds] KB whitelist; a non-null
-     *        kb outside it is refused (fail-closed against arbitrary
+     * @param {Array<{id: string, name?: string}> | null} kbs the selected
+     *        KBs (null / empty list = clear the session)
+     * @param {string[] | Set<string>} [allowedIds] KB whitelist; any id
+     *        outside it is refused (fail-closed against arbitrary
      *        collection names). Omitted = no whitelist check (tests).
      * @returns {boolean} true when the map changed
-     * @throws {TypeError} malformed sessionId/kb record, or whitelist miss
+     * @throws {TypeError} malformed sessionId/kbs, or a whitelist miss
      */
-    set(sessionId, kb, allowedIds) {
+    set(sessionId, kbs, allowedIds) {
       if (typeof sessionId !== "string" || sessionId === "") {
         throw new TypeError("state.set: sessionId must be a non-empty string");
       }
-      if (kb === null || kb === undefined) {
+      if (kbs === null || kbs === undefined) {
         map.delete(sessionId);
         return true;
       }
-      if (kb === null || typeof kb !== "object" || typeof kb.id !== "string" || kb.id === "") {
-        throw new TypeError("state.set: kb must be {id: string} or null");
+      if (!Array.isArray(kbs)) {
+        throw new TypeError("state.set: kbs must be an array of {id: string, name?: string} or null");
+      }
+      const ids = [];
+      const names = {};
+      for (const entry of kbs) {
+        if (entry === null || typeof entry !== "object" || typeof entry.id !== "string" || entry.id === "") {
+          throw new TypeError("state.set: every kb must be {id: string, name?: string}");
+        }
+        if (!ids.includes(entry.id)) ids.push(entry.id);
+        if (typeof entry.name === "string" && entry.name !== "" && names[entry.id] === undefined) {
+          names[entry.id] = entry.name;
+        }
+      }
+      if (ids.length === 0) {
+        map.delete(sessionId);
+        return true;
       }
       if (allowedIds !== undefined) {
         const allowed = allowedIds instanceof Set ? allowedIds : new Set(allowedIds);
-        if (!allowed.has(kb.id)) {
-          throw new TypeError("state.set: kbId is not in the allowed knowledge bases");
+        for (const id of ids) {
+          if (!allowed.has(id)) {
+            throw new TypeError("state.set: a kbId is not in the allowed knowledge bases");
+          }
         }
       }
-      map.set(sessionId, {
-        id: kb.id,
-        name: typeof kb.name === "string" && kb.name !== "" ? kb.name : kb.id,
-      });
+      for (const id of ids) {
+        if (names[id] === undefined) names[id] = id;
+      }
+      map.set(sessionId, { ids, names });
       return true;
     },
     /**
      * @param {string | unknown} sessionId
-     * @returns {ActiveKb | null} the session's active KB (non-string session
-     * ids read as absent instead of throwing).
+     * @returns {ActiveKbSet | null} the session's active KB set (non-string
+     * session ids read as absent instead of throwing).
      */
     get(sessionId) {
       if (typeof sessionId !== "string") return null;

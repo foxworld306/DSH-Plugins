@@ -23,6 +23,11 @@
  *      `SET default_transaction_read_only = on` per pool client;
  *   4. map rows to `{id, collectionName, text, vmetadata, dist}`.
  *
+ * Multi-KB (0.3.0): `retrieveMany(kbIds, query, k, opts)` shares ONE query
+ * embedding across the selected KBs and runs steps 2–4 per KB (each in its
+ * own identity transaction, so one failing KB isolates its error group
+ * instead of taking down the union).
+ *
  * Stored-dim probe (read-only, ONCE per collection, cached in-instance):
  *        SELECT length(vector::text) - length(replace(vector::text, ',', '')) + 1 AS dim
  *          FROM <table>
@@ -397,47 +402,37 @@ export function createPgvectorBackend({ config, resolveCredential, log, poolFact
   }
 
   /**
-   * One retrieval. `allowedIds` is the caller's whitelist (a Set or array
-   * of KB UUIDs); `retrieve` binds the construction-time whitelist.
+   * One top-k over a SINGLE collection with an ALREADY-EMBEDDED query
+   * vector (the post-embed legs of `search`).
    *
-   * Ordering: whitelist → C6 abort → embed (fail fast, no pool) → connect
-   * (+ read-only fence) → stored dim (cached per collection) → top-k with
+   * Split from `search` so `retrieveMany` can share ONE embedding across
+   * several KBs (the query vector is identical for every collection — only
+   * the stored-dim probe + top-k differ per KB).
+   *
+   * Ordering: whitelist (re-check) → C6 abort → connect (+ read-only fence,
+   * identity txn binding) → stored dim (cached per collection) → top-k with
    * the 22000 re-probe/retry fallback. The pg query itself is not
    * signal-cancellable (pg 8.x has no query-level AbortSignal); the embed
    * step and `statement_timeout` are bounded.
    *
    * @param {object} args
    * @param {string} args.kbId KB UUID (the OWUI collection_name)
-   * @param {string} args.query the question text
+   * @param {number[]} args.vector the ALREADY-EMBEDDED query vector
    * @param {number} [args.k] top-k (clamped 1..50)
-   * @param {string[] | Set<string>} [args.allowedIds] whitelist (defaults
-   *   to the construction-time whitelist)
-   * @param {AbortSignal} [args.signal] C6: already-aborted → reject now;
-   *   also forwarded to the embedding step (merged with its hard timeout)
+   * @param {Set<string>} args.allowed the pre-resolved whitelist
+   * @param {string} [args.email] identity email (RLS txn binding)
+   * @param {AbortSignal} [args.signal] C6: already-aborted → reject now
    * @returns {Promise<Array<{id: string, collectionName: string, text: string, vmetadata: object | null, dist: number}>>}
-   * @throws {object} `kb-not-whitelisted` | `pg-*` | `embed-*` (see header)
+   * @throws {object} `kb-not-whitelisted` | `pg-*` (see header)
    */
-  async function search({ kbId, query, k, allowedIds: allowed, email, signal }) {
+  async function searchWithVector({ kbId, vector, k, allowed, email, signal }) {
     if (signal !== undefined) signal.throwIfAborted?.();
-    const whitelist =
-      allowed instanceof Set ? allowed : new Set(Array.isArray(allowed) ? allowed : [...allowedIds]);
-    if (typeof kbId !== "string" || !whitelist.has(kbId)) {
+    if (typeof kbId !== "string" || !allowed.has(kbId)) {
       throw new PgvectorError("kb-not-whitelisted", "kbId is not in the allowed knowledge bases");
     }
     const limit = Math.max(1, Math.min(50, Math.floor(k ?? config.k ?? 8)));
 
-    // 1) embed BEFORE touching the pool (no PG cost for bad input).
-    const { vector } = await embedText({
-      base: config.embeddingUrl,
-      apiKey: await resolveEmbedKey(),
-      model: config.embeddingModel,
-      text: query,
-      timeoutMs: config.timeoutMs,
-      signal,
-      fetchImpl,
-    });
-
-    // 2) connect (+ read-only fence) → 3) stored dim (cached) → 4) top-k.
+    // connect (+ read-only fence) → stored dim (cached) → top-k.
     // When an identity email is supplied the statements run inside ONE
     // transaction so `SET LOCAL kb.email` binds the RLS decision to exactly
     // this query and evaporates at COMMIT (no leakage to the pooled
@@ -497,6 +492,48 @@ export function createPgvectorBackend({ config, resolveCredential, log, poolFact
         /* already returned */
       }
     }
+  }
+
+  /**
+   * One retrieval = embed (shared per question) + `searchWithVector`.
+   * `allowedIds` is the caller's whitelist (a Set or array of KB UUIDs);
+   * `retrieve` binds the construction-time whitelist.
+   *
+   * Ordering: whitelist → C6 abort → embed (fail fast, no pool) →
+   * `searchWithVector`. The embed step and the pg statement are both
+   * bounded; the pg query itself is not signal-cancellable (pg 8.x has no
+   * query-level AbortSignal).
+   *
+   * @param {object} args
+   * @param {string} args.kbId KB UUID (the OWUI collection_name)
+   * @param {string} args.query the question text
+   * @param {number} [args.k] top-k (clamped 1..50)
+   * @param {string[] | Set<string>} [args.allowedIds] whitelist (defaults
+   *   to the construction-time whitelist)
+   * @param {string} [args.email] identity email (RLS txn binding)
+   * @param {AbortSignal} [args.signal] C6: already-aborted → reject now;
+   *   also forwarded to the embedding step (merged with its hard timeout)
+   * @returns {Promise<Array<{id: string, collectionName: string, text: string, vmetadata: object | null, dist: number}>>}
+   * @throws {object} `kb-not-whitelisted` | `pg-*` | `embed-*` (see header)
+   */
+  async function search({ kbId, query, k, allowedIds: allowedArg, email, signal }) {
+    if (signal !== undefined) signal.throwIfAborted?.();
+    const whitelist =
+      allowedArg instanceof Set ? allowedArg : new Set(Array.isArray(allowedArg) ? allowedArg : [...allowedIds]);
+    if (typeof kbId !== "string" || !whitelist.has(kbId)) {
+      throw new PgvectorError("kb-not-whitelisted", "kbId is not in the allowed knowledge bases");
+    }
+    // 1) embed BEFORE touching the pool (no PG cost for bad input).
+    const { vector } = await embedText({
+      base: config.embeddingUrl,
+      apiKey: await resolveEmbedKey(),
+      model: config.embeddingModel,
+      text: query,
+      timeoutMs: config.timeoutMs,
+      signal,
+      fetchImpl,
+    });
+    return searchWithVector({ kbId, vector, k, allowed: whitelist, email, signal });
   }
 
   /**
@@ -621,6 +658,69 @@ export function createPgvectorBackend({ config, resolveCredential, log, poolFact
     kind: "pgvector",
     /** Raw-row API (spec signature; unit tests target this). */
     search: (args) => search(args),
+    /**
+     * Multi-KB retrieval (0.3.0): ONE shared query embedding, then one
+     * top-k per KB (each in its own identity txn when an email is bound —
+     * a statement error aborts only ITS transaction, so one bad KB can
+     * never poison the others). Per-KB failures are isolated into the
+     * group's `error`; a whitelist miss rejects the WHOLE call before any
+     * embedding (fail-fast, same as `search`).
+     *
+     * @param {string[]} kbIds KB UUIDs (order = presentation order;
+     *   duplicates collapse to the first)
+     * @param {string} query the question text
+     * @param {number} k top-k PER KB (clamped 1..50)
+     * @param {{allowedIds?: string[] | Set<string>, email?: string, signal?: AbortSignal}} [opts]
+     *   caller whitelist (defaults to the construction-time one) + identity
+     *   txn binding + C6 signal
+     * @returns {Promise<Array<{kbId: string, candidates?: Array<{text: string, source?: string, score?: number, kb?: string}>, error?: {code: string, message: string}}>>}
+     *   one group per requested KB, in input order
+     * @throws {object} `kb-not-whitelisted` (any id outside the whitelist)
+     *   | `embed-*` (the shared embedding step)
+     */
+    async retrieveMany(kbIds, query, k, opts) {
+      const ids = [...new Set((Array.isArray(kbIds) ? kbIds : []).filter((x) => typeof x === "string" && x !== ""))];
+      if (ids.length === 0) return [];
+      const signal = opts?.signal;
+      if (signal !== undefined) signal.throwIfAborted?.();
+      const allowed =
+        opts?.allowedIds instanceof Set
+          ? opts.allowedIds
+          : new Set(Array.isArray(opts?.allowedIds) ? opts.allowedIds : [...allowedIds]);
+      for (const id of ids) {
+        if (!allowed.has(id)) {
+          throw new PgvectorError("kb-not-whitelisted", "a kbId is not in the allowed knowledge bases");
+        }
+      }
+      // 1) ONE embedding shared by every KB (the query vector is identical
+      // across collections — only the stored-dim probe + top-k differ).
+      const { vector } = await embedText({
+        base: config.embeddingUrl,
+        apiKey: await resolveEmbedKey(),
+        model: config.embeddingModel,
+        text: query,
+        timeoutMs: config.timeoutMs,
+        signal,
+        fetchImpl,
+      });
+      const groups = [];
+      for (const id of ids) {
+        try {
+          const rows = await searchWithVector({ kbId: id, vector, k, allowed, email: opts?.email, signal });
+          groups.push({ kbId: id, candidates: shapePgvectorRows(rows, { kbName: kbNames.get(id) }) });
+        } catch (err) {
+          // Per-KB isolation: one failing KB (dim mismatch, RLS, a broken
+          // statement) never takes down the rest — its group carries the
+          // error and the caller (final selection) annotates the partial
+          // failure.
+          const code = err !== null && typeof err === "object" && typeof err.code === "string" ? err.code : "pg-error";
+          const message =
+            err !== null && typeof err === "object" && typeof err.message === "string" ? err.message : "unknown backend error";
+          groups.push({ kbId: id, error: { code, message } });
+        }
+      }
+      return groups;
+    },
     /** Personal-KB list for the supplied identity (ACL computed by the DB). */
     listVisible,
     /**

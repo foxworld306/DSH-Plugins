@@ -19,10 +19,13 @@
  *  C6 — `exec.signal.throwIfAborted()` before any backend work.
  *
  * Canonical outcomes (the output schema's closed union):
- *  {status:"ok", kb, results:[{text, source?, score?}], truncated,
- *   degraded?:"rerank-unavailable", reason?}   — degraded/reason are present
- *                                              only when the rerank stage
- *                                              fell back to the cosine order
+ *  {status:"ok", kbs, results:[{text, source?, score?, kb?}], truncated,
+ *   degraded?:"rerank-unavailable"|"partial-kb-failure", reason?}
+ *      kbs — the searched knowledge base names in selection order (ONE or
+ *      MORE since 0.3.0 multi-select); each result chunk's optional `kb`
+ *      names the knowledge base it came from; degraded/reason are present
+ *      only when the rerank stage fell back to the cosine order and/or
+ *      some selected KBs failed (partial retrieval)
  *  {status:"no-kb-selected", hint}
  *  {status:"backend-error", code, message}   — never throws for backend
  *                                              failures; the model reads it
@@ -73,7 +76,11 @@ const OUTPUT_SCHEMA = {
       additionalProperties: false,
       properties: {
         status: { type: "string", const: "ok" },
-        kb: { type: "string" },
+        kbs: {
+          type: "array",
+          items: { type: "string" },
+          description: "The searched knowledge base names in selection order (one or more since multi-select).",
+        },
         results: {
           type: "array",
           items: {
@@ -83,6 +90,7 @@ const OUTPUT_SCHEMA = {
               text: { type: "string" },
               source: { type: "string" },
               score: { type: "number" },
+              kb: { type: "string" },
             },
             required: ["text"],
           },
@@ -90,15 +98,16 @@ const OUTPUT_SCHEMA = {
         truncated: { type: "boolean" },
         degraded: {
           type: "string",
-          const: "rerank-unavailable",
-          description: "Present only when the rerank stage fell back to the pure cosine order (the retrieval itself succeeded).",
+          enum: ["rerank-unavailable", "partial-kb-failure"],
+          description:
+            "Present only when the retrieval succeeded but is degraded: `rerank-unavailable` — the rerank stage fell back to the pure cosine order; `partial-kb-failure` — some selected knowledge bases failed and their chunks are missing from `results` (the reason pairs with it).",
         },
         reason: {
           type: "string",
           description: "Short degrade reason (pairs with `degraded`; never carries secrets).",
         },
       },
-      required: ["status", "kb", "results", "truncated"],
+      required: ["status", "kbs", "results", "truncated"],
     },
     {
       type: "object",
@@ -146,12 +155,15 @@ function render(_args, value) {
 }
 
 /**
- * @typedef {{kind: string, retrieve: (kbId: string, query: string, k: number, opts?: {signal?: AbortSignal}) => Promise<object | Array<object>>}} KbBackend
- *   retrieve RESOLVES to either a plain array of canonical chunks
+ * @typedef {{kind: string, retrieveMany: (kbIds: string[], query: string, k: number, opts?: {signal?: AbortSignal}) => Promise<object | Array<object>>}} KbBackend
+ *   retrieveMany RESOLVES to either a plain array of canonical chunks
  *   (bare backends) or a final-selection object
- *   `{results: Array<chunks>, degraded?: "rerank-unavailable", reason?: string}`
- *   (the M1b.5 rerank wrapper), or REJECTS with an Error whose optional
- *   `.code` carries the backend error code (owui-*, pg-*, embed-*, ...).
+ *   `{results: Array<chunks>, degraded?: "rerank-unavailable"|"partial-kb-failure", reason?: string}`
+ *   (the multi-KB final selection: one rerank over the concatenated per-KB
+ *   candidates; `partial-kb-failure` marks that some selected KBs failed and
+ *   their chunks are missing), or REJECTS with an Error whose optional
+ *   `.code` carries the backend error code (owui-*, pg-*, embed-*, ...) —
+ *   a rejection means NOTHING could be retrieved (all selected KBs failed).
  */
 
 /**
@@ -164,7 +176,7 @@ function render(_args, value) {
  * Build the kb_search tool.
  * @param {{
  *   backend: KbBackend,
- *   state: {get: (sessionId: unknown) => {id: string, name: string} | null},
+ *   state: {get: (sessionId: unknown) => {ids: string[], names: Record<string, string>} | null},
  *   limits: KbLimits,
  *   log?: {info?: (m: string) => void, warn?: (m: string) => void},
  * }} deps
@@ -215,35 +227,39 @@ export function makeKbSearchTool({ backend, state, limits, log }) {
       k = Math.min(Math.floor(args.k), kCapOf());
     }
 
-    const kb = state.get(sessionId);
-    if (kb === null || kb === undefined) {
+    const active = state.get(sessionId);
+    if (active === null || active === undefined || !Array.isArray(active.ids) || active.ids.length === 0) {
       return {
         status: "no-kb-selected",
         hint:
-          "The user has not selected a knowledge base for this session (composer knowledge-base selector). " +
-          "Answer from your own knowledge, or ask the user to pick one.",
+          "The user has not selected any knowledge base for this session (composer knowledge-base selector). " +
+          "Answer from your own knowledge, or ask the user to pick one or more.",
       };
     }
 
     const started = Date.now();
     try {
-      const raw = await backend.retrieve(kb.id, query, k, { signal: exec?.signal });
-      // M1b.5: the rerank wrapper resolves to {results, degraded?, reason?};
-      // bare backends still resolve to a plain chunk array (both accepted).
+      // Multi-KB: ONE query embedding, per-KB top-k candidates, ONE rerank
+      // over the concatenated pool (the backend owns that fan-out). A bare
+      // array means every KB succeeded with no rerank wrapper in front.
+      const raw = await backend.retrieveMany(active.ids, query, k, { signal: exec?.signal });
       const retrieval = Array.isArray(raw) ? { results: raw } : raw;
       const chunks = Array.isArray(retrieval?.results) ? retrieval.results : [];
       const shaped = shapeResults(chunks, { k, maxChunkChars, budget });
       log?.info?.(
-        `kb_search: sid=${sessionId} kbId=${kb.id} queryChars=${query.length} results=${shaped.results.length} truncated=${shaped.truncated}${retrieval?.degraded ? " rerank=degraded" : ""} ms=${Date.now() - started}`
+        `kb_search: sid=${sessionId} kbs=${active.ids.length} queryChars=${query.length} results=${shaped.results.length} truncated=${shaped.truncated}${retrieval?.degraded ? ` degraded=${retrieval.degraded}` : ""} ms=${Date.now() - started}`
       );
       const outcome = {
         status: "ok",
-        kb: kb.name,
+        kbs: active.ids.map(
+          (id) =>
+            (typeof active.names?.[id] === "string" && active.names[id] !== "" ? active.names[id] : id)
+        ),
         results: shaped.results,
         truncated: shaped.truncated,
       };
-      if (retrieval?.degraded === "rerank-unavailable") {
-        outcome.degraded = "rerank-unavailable";
+      if (retrieval?.degraded === "rerank-unavailable" || retrieval?.degraded === "partial-kb-failure") {
+        outcome.degraded = retrieval.degraded;
         if (typeof retrieval.reason === "string" && retrieval.reason !== "") {
           outcome.reason = retrieval.reason.slice(0, 200);
         }
@@ -251,15 +267,17 @@ export function makeKbSearchTool({ backend, state, limits, log }) {
       return outcome;
     } catch (err) {
       // Canonical error, never a throw: the model can read it and tell the
-      // user (plan §3.3). Code comes from the backend (OwuiError.code or a
-      // placeholder such as pgvector-not-implemented); message is bounded.
+      // user (plan §3.3). A rejection here means the WHOLE selection failed
+      // (per-KB failures inside the backend resolve as partial instead).
+      // Code comes from the backend (OwuiError.code or a placeholder such
+      // as pgvector-not-implemented); message is bounded.
       const code =
         err !== null && typeof err === "object" && typeof err.code === "string" ? err.code : "owui-unreachable";
       const message =
         err !== null && typeof err === "object" && typeof err.message === "string"
           ? err.message.slice(0, 300)
           : "unknown backend error";
-      log?.warn?.(`kb_search: backend error sid=${sessionId} kbId=${kb.id} code=${code} ms=${Date.now() - started}`);
+      log?.warn?.(`kb_search: backend error sid=${sessionId} kbs=${active.ids.length} code=${code} ms=${Date.now() - started}`);
       return { status: "backend-error", code, message };
     }
   }
@@ -267,15 +285,17 @@ export function makeKbSearchTool({ backend, state, limits, log }) {
   const definition = {
     name: KB_SEARCH_TOOL_NAME,
     description:
-      "Search the company knowledge base for the current session (the active knowledge base is " +
-      "chosen by the user in the composer's knowledge-base selector). Call this tool before " +
-      "answering questions about company knowledge; each result chunk carries its source. If the " +
-      "result has status no-kb-selected, answer from your own knowledge instead. Do not pass a " +
-      "session id: the session is taken from the calling agent. Citations: when your answer draws " +
-      "on a retrieved chunk, place the marker kb[<n>] (n = 1-based index into results) immediately " +
-      "after the sentence that relies on it — the interface renders these markers as clickable " +
-      "citation chips and the tool card lists the chunks by the same index; never invent an index " +
-      "outside the results array.",
+      "Search the company knowledge bases selected by the user for the current session (one or more; " +
+      "chosen in the composer's knowledge-base selector). Call this tool before answering questions " +
+      "about company knowledge; each result chunk carries its source, and chunks from different " +
+      "knowledge bases are ranked together (each chunk's `kb` names the knowledge base it came from). " +
+      "If the result has status no-kb-selected, answer from your own knowledge instead. If the " +
+      "result carries degraded `partial-kb-failure`, some selected knowledge bases failed — say so " +
+      "in your answer. Do not pass a session id: the session is taken from the calling agent. " +
+      "Citations: when your answer draws on a retrieved chunk, place the marker kb[<n>] " +
+      "(n = 1-based index into results) immediately after the sentence that relies on it — the " +
+      "interface renders these markers as clickable citation chips and the tool card lists the " +
+      "chunks by the same index; never invent an index outside the results array.",
     parameters: PARAMETERS,
     output: { schema: OUTPUT_SCHEMA, render },
     timeoutMs: TOOL_TIMEOUT_MS,

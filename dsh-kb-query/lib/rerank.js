@@ -185,3 +185,75 @@ export async function selectFinal({ candidates, query, k, topK, rerank, log, sig
   }
   return outObj;
 }
+
+/**
+ * Multi-KB final selection (0.3.0): per-KB candidate groups (each already
+ * cosine-ordered canonical chunks) → CONCATENATE in selection order → ONE
+ * rerank over the union (a cross-encoder compares chunks ACROSS knowledge
+ * bases — that is the point of multi-select: a single global ranking, not
+ * N independent top-k lists) → cap at `min(k, topK)`.
+ *
+ * Per-KB errors are isolated: a failed group is skipped and the survivors
+ * carry the load. When EVERY group failed the first error is re-thrown
+ * (the caller turns it into its canonical backend error — a total failure
+ * must look like the single-KB failure it is). A PARTIAL failure annotates
+ * `degraded: "partial-kb-failure"` + a reason; when the rerank stage
+ * degraded at the same time, `rerank-unavailable` wins the `degraded` slot
+ * (the more severe quality loss) and the reason carries BOTH notes.
+ *
+ * The pure vector order is ALWAYS the fallback: any rerank failure degrades
+ * to the concatenated cosine order with `degraded: "rerank-unavailable"`,
+ * exactly like the single-KB path.
+ *
+ * @param {object} options
+ * @param {Array<{kbId: string, candidates?: Array<{text: string, source?: string, score?: number, kb?: string}>, error?: {code: string, message: string}}>} options.groups
+ *   one group per requested KB, in selection order (a group carries EITHER
+ *   `candidates` (success) OR `error` (per-KB failure))
+ * @param {string} options.query the original question
+ * @param {number} options.k the per-call chunk cap (original k semantics)
+ * @param {number} options.topK topKReranker (clamped 1..20)
+ * @param {{url: string, model: string, apiKey: string, timeoutMs?: number, fetchImpl?: Function} | null} [options.rerank]
+ *   rerank trigger config; `null`/absent = pure vector order (no fetch).
+ * @param {{warn?: (m: string) => void, info?: (m: string) => void}} [options.log]
+ * @param {AbortSignal} [options.signal] caller's cancellation signal, forwarded to the rerank leg
+ * @returns {Promise<{results: Array<object>, degraded?: string, reason?: string}>}
+ * @throws the first group error (with `.code`) when every group failed
+ */
+export async function selectFinalMulti({ groups, query, k, topK, rerank, log, signal }) {
+  const list = Array.isArray(groups) ? groups : [];
+  const pool = [];
+  const failed = [];
+  for (const group of list) {
+    if (group === null || typeof group !== "object") continue;
+    const kbId = typeof group.kbId === "string" ? group.kbId : "";
+    if (group.error !== undefined && group.error !== null) {
+      const err = group.error;
+      failed.push({
+        kbId,
+        code: typeof err?.code === "string" && err.code !== "" ? err.code : "backend-error",
+        message: typeof err?.message === "string" ? err.message : "unknown backend error",
+      });
+      continue;
+    }
+    for (const chunk of Array.isArray(group.candidates) ? group.candidates : []) {
+      pool.push(chunk);
+    }
+  }
+  if (pool.length === 0) {
+    const first = failed[0];
+    if (first !== undefined) {
+      // Total failure: surface the first per-KB error UNCHANGED so the
+      // caller's code-passthrough path answers exactly as single-KB does.
+      throw Object.assign(new Error(first.message), { code: first.code });
+    }
+    return { results: [] };
+  }
+  const out = await selectFinal({ candidates: pool, query, k, topK, rerank, log, signal });
+  if (failed.length > 0) {
+    const codes = [...new Set(failed.map((f) => f.code))].join(", ");
+    const partialReason = `${failed.length} of ${list.length} knowledge bases failed (${codes})`;
+    out.degraded = out.degraded ?? "partial-kb-failure";
+    out.reason = out.reason !== undefined && out.reason !== "" ? `${out.reason}; ${partialReason}` : partialReason;
+  }
+  return out;
+}
