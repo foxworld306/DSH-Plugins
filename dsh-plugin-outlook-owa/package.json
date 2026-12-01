@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-outlook-owa",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Drive Outlook Web (OWA) from DeepSeek Harness: read, search, draft, send mail and manage calendar, without Microsoft Graph. Auto-detects the default Chromium browser; zero-config one-click install.",
   "type": "module",
   "main": "src/index.js",
