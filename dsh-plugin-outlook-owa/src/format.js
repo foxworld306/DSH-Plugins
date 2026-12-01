@@ -37,7 +37,7 @@ function flags(it) {
 export function formatMailList(items) {
   if (!items.length) return '（该条件下没有邮件）';
   return items
-    .map((it, i) => `${i + 1}. [${flags(it)}] ${when(it)} | ${sender(it)} | ${it.Subject || '(无主题)'}\n   id=${(it.ItemId && it.ItemId.Id) || ''}`)
+    .map((it, i) => `${i + 1}. [${flags(it)}] ${when(it)} | ${sender(it)} | ${it.Subject || '(无主题)'}${it._folderName ? ` | 文件夹: ${it._folderName}` : ''}\n   id=${(it.ItemId && it.ItemId.Id) || ''}`)
     .join('\n');
 }
 

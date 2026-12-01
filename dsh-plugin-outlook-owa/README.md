@@ -53,8 +53,8 @@ dsh plugin --profile web add file:C:\path\to\dsh-plugin-outlook-owa
 dsh plugin --profile web add dsh-plugin-outlook-owa
 
 # 或不走 npm，直接打 tarball 分发
-pnpm pack                      # 生成 dsh-plugin-outlook-owa-0.5.2.tgz
-dsh plugin --profile web add ./dsh-plugin-outlook-owa-0.5.2.tgz
+pnpm pack                      # 生成 dsh-plugin-outlook-owa-0.6.0.tgz
+dsh plugin --profile web add ./dsh-plugin-outlook-owa-0.6.0.tgz
 ```
 
 装完重启 DSH 即可。要在 profile 层覆盖配置的话，在本机
@@ -75,8 +75,8 @@ dsh plugin --profile web add ./dsh-plugin-outlook-owa-0.5.2.tgz
 | 工具 | 作用 | 注意事项 |
 |---|---|---|
 | `outlook_owa_now` | 本机时间、时区、常用区间的绝对起止 | 处理“昨天/本周/今年”前先调用它 |
-| `outlook_owa_list_mail` | 按时间范围列邮件 | 支持 `今天/昨天/本周/上月/今年/last_7d`，可加 `上午/下午/晚上` |
-| `outlook_owa_search_mail` | 关键词搜索，可叠加时间范围 | 见下文“已知限制” |
+| `outlook_owa_list_mail` | 按时间范围列邮件 | 支持 `今天/昨天/本周/上月/今年/last_7d`，可加 `上午/下午/晚上`；`folder` 支持 `all`（全邮箱）、自定义文件夹名、文件夹 ID |
+| `outlook_owa_search_mail` | 关键词搜索，可叠加时间范围 | `folder=all` 可搜全邮箱（含自定义文件夹，前 5 条带文件夹归因）；见下文“已知限制” |
 | `outlook_owa_read_mail` | 读单封邮件全文 | id 来自列表结果 |
 | `outlook_owa_draft_mail` | 存草稿 | 不会发送 |
 | `outlook_owa_send_mail` | 真正发送 | 必须显式 `confirm: true` |
@@ -117,7 +117,8 @@ dsh plugin --profile web add ./dsh-plugin-outlook-owa-0.5.2.tgz
 ## 已知限制
 
 - **服务端日期过滤不可靠**：该租户的 OWA 端点对 `item:DateTimeReceived` 的 Restriction 时好时坏，所以时间过滤是“按页拉取 + 本地筛选”，扫描上限 6 页（每页 250 封）；跨度很大（如“今年”）时可能不完整，输出里会标注 `已到扫描上限`。
-- **EWS 搜索文件夹异常**：若租户里残留 `EWS Search` 文件夹，服务端全文搜索会报错，插件会自动退化为本地子串匹配（只扫最近若干页），并在输出里标注。
+- **服务端全文搜索（AQS）全网不可用**：该租户残留 `EWS Search` 文件夹，服务端检索一律报 `ErrorFolderExists`（`all` 全邮箱下同样）。插件统一退化为“分页拉取 + 本地子串匹配”（主题 / 预览 / 发件人邮箱 / 发件人显示名）。纯关键词搜索最多扫 4 页（1000 封），`all` 模式 6 页（约 1500 封）——更老的历史邮件搜不到时输出会标注扫描量，应如实转告用户。
+- **`folder` 取值（0.6.0）**：`all`（全邮箱，AllItems 虚拟文件夹）/ 区段名（inbox 默认 / drafts / sentitems / deleteditems / junk / archive / calendar）/ AAMk·AQMk 文件夹 ID / 自定义文件夹精确显示名（大小写不敏感，经运行时三调用链解析用户分区树，首次约 3-4 个额外请求、10 分钟缓存）。**未知名称会显式报错并列出本邮箱顶层文件夹——0.6.0 起不再静默回退 inbox**（行为变更）。
 - **只支持 Chromium 内核浏览器**：Firefox 的远程调试是 WebDriver BiDi / Marionette，协议不同，会话层无法复用。
 - **非官方接口**：微软不承诺 `service.svc` 的兼容性，OWA 改版可能需要更新插件。
 - **需要浏览器在线**：浏览器关闭或登出后，调用会失败并提示重新登录。
@@ -169,3 +170,8 @@ node test-smoke.mjs outlook_owa_list_events   # 单跑某个工具（参数放 $
 $env:ARGS='{"range":"this_week"}'; node test-smoke.mjs outlook_owa_list_events
 node install.mjs                          # 跑一遍安装流程（等价于双击 install.cmd）
 ```
+
+## 版本历史
+
+- **0.6.0（2026-12-01）**：跨文件夹支持——`folder=all` 经 AllItems 虚拟文件夹真正搜/列全邮箱（旧版把 `all` 强改回 inbox，即“只在 inbox 查”的 bug）；`folder` 新增 AAMk/AQMk 文件夹 ID 与自定义文件夹精确显示名（运行时解析用户分区树）；纯关键词搜索修复只扫 1 页（250 封）的翻页 bug（现扫至够数或 4/6 页上限）；`all` 模式结果前 5 条带文件夹归因；子串匹配新增发件人显示名（按人名搜可命中）；未知文件夹名由静默回退 inbox 改为显式报错（**行为变更**）。
+- **0.5.2**：SKILL.md 收编进包并双通道自注册；`DISTINGUISHED` 补 `calendar` 键；`session.js` 超时三连（握手 10s / CDP 请求 45s / in-page fetch AbortController）。更早版本见 npm 版本历史。

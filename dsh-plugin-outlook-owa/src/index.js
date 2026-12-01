@@ -148,25 +148,25 @@ export function apply(ctx, config = {}) {
 
   register(defineTool({
     name: 'outlook_owa_list_mail',
-    description: '按时间范围列出邮件（默认收件箱，按收件时间过滤）。用于“看看昨天的邮件”“这周收到什么”。',
+    description: '按时间范围列出邮件（默认收件箱，按收件时间过滤；folder=all 为全邮箱）。用于“看看昨天的邮件”“这周收到什么”。',
     parameters: {
       range: RANGE_PARAM,
       since: SINCE_PARAM,
       until: UNTIL_PARAM,
-      folder: { type: 'string', description: 'inbox（默认）/ drafts / sentitems / deleteditems / junk / archive' },
+      folder: { type: 'string', description: 'inbox（默认）/ drafts / sentitems / deleteditems / junk / archive / all（全邮箱）/ AAMk 或 AQMk 文件夹 ID / 自定义文件夹的精确显示名' },
       limit: { type: 'number', description: '最多返回多少封，默认 20，上限 200' },
     },
     output: OUTPUT,
     execute: serial(async (args) => {
       const range = resolveFromArgs(args);
-      const { items, scanned, clientFiltered, truncated } = await findMail(session, {
+      const { items, scanned, clientFiltered, truncated, scope } = await findMail(session, {
         folder: args.folder || 'inbox',
         range,
         limit: Number(args.limit || 20),
       });
       return [
         rangeLine(range),
-        `文件夹：${args.folder || 'inbox'}，命中 ${items.length} 封（扫描 ${scanned} 封${clientFiltered ? '，按本机时间筛选' : ''}${truncated ? '，已到扫描上限，可能不完整' : ''}）`,
+        `范围 ${scope}，命中 ${items.length} 封（扫描 ${scanned} 封${clientFiltered ? '，按本机时间筛选' : ''}${truncated ? '，已到扫描上限，可能不完整' : ''}）`,
         '',
         formatMailList(items),
       ].join('\n');
@@ -175,29 +175,29 @@ export function apply(ctx, config = {}) {
 
   register(defineTool({
     name: 'outlook_owa_search_mail',
-    description: '在邮箱里搜索邮件，可叠加时间范围。用于“找一下采购相关的邮件”“上个月关于 X 的往来”。',
+    description: '在邮箱里搜索邮件（folder=all 为全邮箱，含自定义文件夹），可叠加时间范围。用于“找一下采购相关的邮件”“上个月关于 X 的往来”。',
     parameters: {
       query: { type: 'string', required: true, description: '搜索关键词，支持多个词' },
       range: RANGE_PARAM,
       since: SINCE_PARAM,
       until: UNTIL_PARAM,
-      folder: { type: 'string', description: '默认 inbox；填 all 表示不限文件夹（当前实现仍从 inbox 起扫）' },
+      folder: { type: 'string', description: 'inbox（默认）；all = 全邮箱（跨文件夹，含自定义文件夹，前 5 条结果带文件夹归因）；AAMk 或 AQMk 文件夹 ID；自定义文件夹的精确显示名' },
       limit: { type: 'number', description: '最多返回多少封，默认 15' },
     },
     output: OUTPUT,
     execute: serial(async (args) => {
       const range = resolveFromArgs(args);
       const useRange = !!(args.range || args.since || args.until);
-      const folder = String(args.folder || 'inbox').toLowerCase();
-      const { items, scanned, clientFiltered, truncated, clientQuery } = await findMail(session, {
-        folder: folder === 'all' ? 'inbox' : folder,
+      const folder = String(args.folder || 'inbox').trim();
+      const { items, scanned, clientFiltered, truncated, clientQuery, scope } = await findMail(session, {
+        folder,
         query: args.query,
         range: useRange ? range : undefined,
         limit: Number(args.limit || 15),
       });
       return [
         useRange ? rangeLine(range) : '时间范围：不限（最近若干页）',
-        `搜索「${args.query}」命中 ${items.length} 封（扫描 ${scanned} 封${clientQuery ? '，服务端检索不可用已退化为本地匹配' : ''}${clientFiltered ? '，按本机时间筛选' : ''}${truncated ? '，已到扫描上限，可能不完整' : ''}）`,
+        `范围 ${scope}；搜索「${args.query}」命中 ${items.length} 封（扫描 ${scanned} 封${clientQuery ? '，服务端检索不可用已退化为本地匹配' : ''}${clientFiltered ? '，按本机时间筛选' : ''}${truncated ? '，已到扫描上限，可能不完整' : ''}）`,
         '',
         formatMailList(items),
       ].join('\n');
