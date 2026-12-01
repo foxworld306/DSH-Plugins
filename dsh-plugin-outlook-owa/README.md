@@ -173,6 +173,8 @@ node install.mjs                          # 跑一遍安装流程（等价于双
 
 ## 版本历史
 
+完整更新说明（含行为变更、已知限制、未发布的本地迭代）见 [CHANGELOG.md](CHANGELOG.md)。一行摘要：
+
 - **0.6.1（2026-12-01）**：无功能变更。修正 npm 包的 `repository`/`homepage`/`bugs` 字段——原指向不存在的仓库 `foxworld/dsh-plugin-outlook-owa`（404），导致公司插件市场按仓库归属校验时把 0.6.0 过滤掉；现指向真实仓库 `foxworld306/DSH-Plugins` monorepo（插件位于其 `dsh-plugin-outlook-owa/` 子目录）。
 - **0.6.0（2026-12-01）**：跨文件夹支持——`folder=all` 经 AllItems 虚拟文件夹真正搜/列全邮箱（旧版把 `all` 强改回 inbox，即“只在 inbox 查”的 bug）；`folder` 新增 AAMk/AQMk 文件夹 ID 与自定义文件夹精确显示名（运行时解析用户分区树）；纯关键词搜索修复只扫 1 页（250 封）的翻页 bug（现扫至够数或 4/6 页上限）；`all` 模式结果前 5 条带文件夹归因；子串匹配新增发件人显示名（按人名搜可命中）；未知文件夹名由静默回退 inbox 改为显式报错（**行为变更**）。
 - **0.5.2**：SKILL.md 收编进包并双通道自注册；`DISTINGUISHED` 补 `calendar` 键；`session.js` 超时三连（握手 10s / CDP 请求 45s / in-page fetch AbortController）。更早版本见 npm 版本历史。

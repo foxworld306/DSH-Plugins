@@ -20,7 +20,8 @@
     "test-smoke.mjs",
     "test-browser.mjs",
     "README.md",
-    "SKILL.md"
+    "SKILL.md",
+    "CHANGELOG.md"
   ],
   "keywords": [
     "dsh",
