@@ -19,7 +19,8 @@
     "README.md",
     "CHANGELOG.md",
     "locale/*.json",
-    "LICENSE"
+    "LICENSE",
+    "store.json"
   ],
   "keywords": [
     "deepseek-harness",

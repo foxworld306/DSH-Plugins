@@ -1,0 +1,56 @@
+{
+  "description": {
+    "zh": "企业知识库（RAG）检索：kb_search 工具与输入框知识库选择器（支持多选，跨库统一精排），基于静态 KB 白名单，pgvector（默认）/ OWUI 双检索后端。",
+    "en": "Company knowledge-base (RAG) search for agents: the kb_search tool and the composer knowledge-base chip (multi-select with cross-KB rerank), over a static KB whitelist with pgvector (default) and OWUI retrieval backends."
+  },
+  "releases": [
+    {
+      "version": "0.3.0",
+      "date": "2026-11-30",
+      "breaking": false,
+      "notes": {
+        "zh": [
+          "知识库芯片支持多选，跨库结果统一精排（单次 rerank）",
+          "单个知识库故障隔离（partial-kb-failure），其余库照常返回",
+          "每个结果块标注所属知识库（kb 字段）"
+        ],
+        "en": [
+          "Multi-KB selection: the composer chip now supports multi-select",
+          "Cross-KB results reranked in a single pass",
+          "Per-KB failure isolation (partial-kb-failure): other KBs still return",
+          "Per-chunk KB attribution (kb field on each result)"
+        ]
+      }
+    },
+    {
+      "version": "0.2.3",
+      "date": "2026-11-17",
+      "breaking": false,
+      "notes": {
+        "zh": [
+          "「可访问」口径收紧：仅自有 + 显式共享的知识库（移除遗留 null-ACL，无管理员旁路）",
+          "个人知识库 + 零配置安装、设置页范围选择（0.2.0–0.2.2 本地迭代一并随本版发布）"
+        ],
+        "en": [
+          "Accessible scope tightened: owned + explicitly shared KBs only (legacy null-ACL removed, no admin bypass)",
+          "Personal knowledge bases with zero-config install and selectable scope from settings (local 0.2.0–0.2.2 iterations folded into this release)"
+        ]
+      }
+    },
+    {
+      "version": "0.1.1",
+      "date": "2026-11-05",
+      "breaking": false,
+      "notes": {
+        "zh": [
+          "首个公开发布版本：kb_search 模型工具 + 输入框知识库选择器",
+          "静态 KB 白名单；pgvector 直连后端（默认）与 Open WebUI 检索后端"
+        ],
+        "en": [
+          "First public release: kb_search model tool + composer KB chip",
+          "Static KB whitelist; pgvector direct backend (default) and Open WebUI retrieval backend"
+        ]
+      }
+    }
+  ]
+}

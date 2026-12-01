@@ -17,7 +17,8 @@
     "cordis.patch.yml",
     "README.md",
     "CHANGELOG.md",
-    "LICENSE"
+    "LICENSE",
+    "store.json"
   ],
   "keywords": [
     "deepseek-harness",

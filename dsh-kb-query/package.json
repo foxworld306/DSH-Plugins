@@ -78,6 +78,7 @@
     "README.md",
     "locale/*.json",
     "icon.svg",
-    "LICENSE"
+    "LICENSE",
+    "store.json"
   ]
 }

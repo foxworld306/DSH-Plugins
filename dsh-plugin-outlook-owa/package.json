@@ -21,7 +21,8 @@
     "test-browser.mjs",
     "README.md",
     "SKILL.md",
-    "CHANGELOG.md"
+    "CHANGELOG.md",
+    "store.json"
   ],
   "keywords": [
     "dsh",

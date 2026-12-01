@@ -47,7 +47,8 @@
     "docs/preview-row.png",
     "docs/m1.png",
     "docs/m2.png",
-    "locale/*.json"
+    "locale/*.json",
+    "store.json"
   ],
   "dsh": {
     "manifestVersion": 1,

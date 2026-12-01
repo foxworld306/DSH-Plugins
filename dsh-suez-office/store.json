@@ -1,0 +1,40 @@
+{
+  "description": {
+    "zh": "SUEZ Office 工具箱（Windows，免 Python）：按官方 SUEZ 模板生成品牌 PPTX（29 种页面原型、13 种原生图表），支持自由发挥排页；JSON spec 生成 Word/Excel，手术式编辑现有文件（文本/图片/图表/表格/公式），批注与修订清洗，PDF 导出，真实 Office 渲染质检。",
+    "en": "SUEZ Office toolkit for Windows (no Python): brand-compliant PPTX seeded from the official SUEZ template (29 archetypes, 13 native charts) or free-form hand-laid decks; Word/Excel from JSON specs; surgical edits to existing files (text, pictures, chart values, table cells, formulas); comments and tracked-change cleanup; PDF export; QA with real Office rendering."
+  },
+  "releases": [
+    {
+      "version": "1.0.3",
+      "date": "2026-11-16",
+      "breaking": false,
+      "notes": {
+        "zh": [
+          "npm 首发（latest）",
+          "发布链路经验记录进 CHANGELOG（registry / 2FA token / 传播延迟）"
+        ],
+        "en": [
+          "First npm publish (latest)",
+          "Publishing-pitfall notes recorded in CHANGELOG (registry, 2FA token, propagation delay)"
+        ]
+      }
+    },
+    {
+      "version": "1.0.2",
+      "date": "2026-11-16",
+      "breaking": false,
+      "notes": {
+        "zh": [
+          "deck.mjs 与测试脚本默认使用内置 SUEZ 模板：node test/run.mjs 不带 --seed 即可跑",
+          "修复无 --seed 时把当前目录当模板路径读（EISDIR）",
+          "含 1.0.0/1.0.1 本地迭代：14 个 Office 工具（建/改/读/检/导出）、SUEZ 官方模板内置进安装包（未单独发布）"
+        ],
+        "en": [
+          "deck.mjs and test scripts default to the built-in SUEZ template: node test/run.mjs works without --seed",
+          "Fixed EISDIR when the current directory was read as a template path without --seed",
+          "Includes local 1.0.0/1.0.1 iterations: 14 Office tools (build/edit/read/inspect/export) and the SUEZ template bundled into the package (not published separately)"
+        ]
+      }
+    }
+  ]
+}

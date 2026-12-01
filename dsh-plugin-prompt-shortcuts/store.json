@@ -1,0 +1,27 @@
+{
+  "description": {
+    "zh": "把常用提示词存成快捷按钮。管理入口在「设置 → 自定义指令」；新建会话页中按钮位于模式选择右侧；提示词支持 {{变量名}} 占位符，点击时先填写变量。",
+    "en": "Save frequently used prompts as shortcut buttons. Managed from Settings → Prompt Shortcuts; on the New Session page the buttons sit right of the mode selector; prompts support {{variable}} placeholders collected before fill."
+  },
+  "releases": [
+    {
+      "version": "1.5.1",
+      "date": "2026-11-05",
+      "breaking": false,
+      "notes": {
+        "zh": [
+          "首个公开发布版本",
+          "设置页管理 + 新建会话页 hero 行展示（支持按阶段 hero/active/both 控制出现位置）",
+          "提示词 {{变量名}} 占位符：点击时先收集变量再填充",
+          "中英文提示词变体自动切换"
+        ],
+        "en": [
+          "First public release",
+          "Settings-page management + hero-row placement on the New Session page (per-phase placement: hero/active/both)",
+          "{{variable}} placeholders: variables collected before the prompt is filled",
+          "Auto-switching Chinese/English prompt variants"
+        ]
+      }
+    }
+  ]
+}

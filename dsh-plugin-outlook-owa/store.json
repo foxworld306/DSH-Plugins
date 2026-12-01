@@ -1,0 +1,59 @@
+{
+  "description": {
+    "zh": "通过你已登录的 Outlook 网页版读写邮件、管理日历。无需 Microsoft Graph；令牌只存在于浏览器标签页内。",
+    "en": "Read, search, draft and send mail and manage the calendar through your logged-in Outlook Web tab. Works without Microsoft Graph; the token never leaves the browser tab."
+  },
+  "releases": [
+    {
+      "version": "0.6.1",
+      "date": "2026-12-01",
+      "breaking": false,
+      "notes": {
+        "zh": [
+          "修正 npm 包仓库元数据（原指向不存在的占位仓库，被插件市场校验过滤）；无功能变更"
+        ],
+        "en": [
+          "Fixed npm repository metadata (pointed at a non-existent placeholder repo, filtered by the marketplace validation); no functional changes"
+        ]
+      }
+    },
+    {
+      "version": "0.6.0",
+      "date": "2026-12-01",
+      "breaking": true,
+      "notes": {
+        "zh": [
+          "folder=all 真正搜索/列出全邮箱（修复\"只在 inbox 查\"的缺陷）",
+          "folder 支持自定义文件夹名称与 AAMk/AQMk ID（运行时解析用户分区树，10 分钟缓存）",
+          "修复关键词搜索只扫 250 封的翻页 bug；all 模式前 5 条带文件夹归因",
+          "关键词匹配新增发件人显示名维度（按人名可命中）",
+          "⚠️ 行为变更：未知文件夹名显式报错（列出本邮箱顶层文件夹），不再静默回退 inbox"
+        ],
+        "en": [
+          "folder=all now really searches/lists the whole mailbox (fixes the inbox-only bug)",
+          "folder accepts custom folder display names and AAMk/AQMk IDs (runtime user-tree resolution, 10-minute cache)",
+          "Fixed keyword search stopping at 250 items; top-5 folder attribution in all mode",
+          "Keyword matching now includes the sender display name (person-name searches hit)",
+          "⚠️ Behavior change: unknown folder names error explicitly (listing the mailbox's top-level folders) instead of silently falling back to inbox"
+        ]
+      }
+    },
+    {
+      "version": "0.5.2",
+      "date": "2026-11-05",
+      "breaking": false,
+      "notes": {
+        "zh": [
+          "首个公开发布版本",
+          "SKILL.md 随包双通道自注册（agent 开箱即用，独立技能副本退役）",
+          "会话层超时三连（CDP 握手 10s / CDP 请求 45s / 页面内 fetch 30s 可配）"
+        ],
+        "en": [
+          "First public release",
+          "SKILL.md bundled with dual-channel self-registration (agent ready out of the box; standalone skill copy retired)",
+          "Session timeout hardening (CDP handshake 10s / CDP request 45s / in-page fetch 30s, configurable)"
+        ]
+      }
+    }
+  ]
+}
