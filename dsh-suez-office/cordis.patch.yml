@@ -1,4 +1,4 @@
-# DSH-SUEZ-Office — mounted next to dsh-office-docs-win; the two do not share state.
+# DSH-SUEZ-Office — the Office toolkit plugin for DSH (Windows, no Python).
 - insert:
     - id: suez-office
       name: dsh-suez-office
