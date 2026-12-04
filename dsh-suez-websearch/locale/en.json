@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "SUEZ web search provider",
+    "description": "Registers the intranet SearXNG instance as the built-in web_search provider for DeepSeek Harness (keyless; built-in intranet default, overridable via SEARXNG_BASE_URL).",
+    "detail": "docs/DETAIL.md"
+  }
+}

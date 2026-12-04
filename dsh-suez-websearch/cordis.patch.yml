@@ -1,0 +1,29 @@
+# Bundle patch for dsh-suez-websearch.
+#
+# Two parts:
+#
+# 1. `insert` registers the host plugin row (the provider itself).
+#    baseUrl: explicit value here is a fallback. At mount time the plugin
+#    resolves the real base URL as: config.baseUrl -> SEARXNG_BASE_URL env var
+#    -> built-in default (the company intranet address baked into the package).
+#    Colleagues whose SearXNG lives elsewhere just set the SEARXNG_BASE_URL
+#    environment variable — no file edits.
+#
+# 2. A TARGETING patch (id, no insert) re-pins the existing `web` row
+#    contributed by @deepseek-ai/dsh-base: config is replaced wholesale, so
+#    both fields are restated (fetchProvider: http is the dsh-base default).
+#    If the profile's own user patch also carries a `web` row, that one wins
+#    (user layer has higher priority) — restate both fields there too.
+#    Without the pin, dsh-web prefers the DeepSeek search API on non-DeepSeek
+#    model routes whenever a DEEPSEEK_API_KEY credential exists.
+- insert:
+    - id: dsh-suez-websearch
+      name: 'dsh-suez-websearch'
+      config:
+        baseUrl: 'http://10.52.198.57:8080'
+        timeoutMs: 30000
+- id: web
+  name: '@deepseek-ai/dsh-web'
+  config:
+    searchProvider: searxng
+    fetchProvider: http

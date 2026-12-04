@@ -1,0 +1,54 @@
+{
+  "name": "dsh-suez-websearch",
+  "version": "1.0.0",
+  "description": "Registers the SUEZ intranet SearXNG instance as the built-in web_search provider for DeepSeek Harness: pins the web row to a keyless SearXNG search provider, using a built-in company intranet default; point it elsewhere with the SEARXNG_BASE_URL environment variable or the row's baseUrl setting.",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "README.md",
+    "LICENSE",
+    "store.json"
+  ],
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "suez",
+    "searxng",
+    "web-search",
+    "metasearch",
+    "intranet"
+  ],
+  "engines": {
+    "node": ">=20",
+    "dsh": ">=0.2.0-rc.1 <0.3.0-0"
+  },
+  "license": "MIT",
+  "author": "Rio Zhao",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/foxworld306/DSH-Plugins.git",
+    "directory": "dsh-suez-websearch"
+  },
+  "homepage": "https://github.com/foxworld306/DSH-Plugins/tree/main/dsh-suez-websearch",
+  "bugs": {
+    "url": "https://github.com/foxworld306/DSH-Plugins/issues"
+  }
+}

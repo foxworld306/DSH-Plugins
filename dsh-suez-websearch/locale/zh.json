@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "SUEZ 网络搜索 provider",
+    "description": "把公司内网 SearXNG 实例注册为 DeepSeek Harness 内置 web_search 的搜索 provider（免 API key；内置默认内网地址，可用 SEARXNG_BASE_URL 覆盖）。",
+    "detail": "docs/DETAIL.md"
+  }
+}
