@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Workbench 安全",
+    "description": "工作台本地安全护栏：敏感数据扫描、凭据加密库（DPAPI）与访问收紧、出机数据流披露"
+  }
+}

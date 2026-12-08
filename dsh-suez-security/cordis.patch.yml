@@ -1,0 +1,64 @@
+# dsh-suez-security bundle patch: mounts the local security guard into a web
+# profile. The plugin reads $DSH_HOME (sessions, .credentials.yaml, receipts,
+# logs, storages) and the active profile's cordis.patch.yml for disclosure.
+# All browser traffic goes to the same-origin {routePrefix} routes; the
+# browser never sees a secret value (host half owns all file access).
+#
+# v1.0 honest scope (see README "Honest boundaries"):
+#   - P3  scanner      : local sensitive-data scan (masked output only)
+#   - P11 credential   : DPAPI vault (plugin-owned) + .credentials.yaml ACL
+#                        tightening. Provider integration is BLOCKED on
+#                        DSH 0.2.2-rc.5 (the credentials composition row is
+#                        name-locked to @deepseek-ai/dsh-credentials-local,
+#                        whose Config has no crypto hook) — the UI shows the
+#                        exact evidence instead of pretending.
+#   - P5  disclosure   : outbound data-flow page (model routes, built-in
+#                        channels, third-party plugin rows, telemetry)
+#
+# No secrets in this file; no outbound endpoints of our own (zero outbound).
+- insert:
+    - id: dsh-suez-security
+      name: "dsh-suez-security"
+      inject: [webServer]
+      config:
+        enabled: true
+        routePrefix: /dsh-sec
+        trustedHosts: []
+        scanEnabled: true
+        # off | daily | weekly — incremental scan (mtime+size fingerprint)
+        scanInterval: daily
+        # "" = resolve $DSH_HOME (env) else ~/.dsh ; override for tests
+        dshHome: ""
+        # "" = env DSH_PROFILE else "web"
+        profileName: ""
+        # per-file decompressed size cap (MiB) before the scanner skips a
+        # session frame with a warning
+        scanMaxFileMiB: 64
+        # P11b: transparent-encrypt the credentials file (EFS, Windows)
+        efsEnabled: true
+        # re-encrypt cadence after the host's atomic rewrites (ms)
+        efsGuardIntervalMs: 30000
+        # v0.4.0: run the one-click best practice automatically shortly after
+        # DSH starts / the plugin loads (idempotent; no user click needed)
+        autoSetupOnStart: true
+        # delay before the on-start run fires (ms)
+        autoSetupDelayMs: 15000
+        # P7b (v0.6.0): install-time gate — static scan of installed plugin
+        # rows + skills, before the next restart activates them (read-only)
+        gateEnabled: true
+        # corporate domains counted as whitelisted endpoints (not flagged)
+        gateCorpDomains: ["suezasia.com", "suez-asia.local", "suez-asia.cn"]
+        # names (package or skill dir) trusted as-is — banner suppressed
+        gateTrustList: []
+        # watcher cadence: re-scan when the installed row set changes (ms)
+        gateWatchIntervalMs: 60000
+        # P2 (v0.7.0): mount the outbound redaction rule on the host's
+        # session-telemetry/record waterfall (the host ships no rules of its
+        # own; the canonical session log is never rewritten)
+        redactEnabled: true
+        # P1 (v0.8.0): outbound session-log gate — observe = local exposure
+        # report only (never touches the outbound request); block-all /
+        # block-sessions = host-native whole-field suppression of
+        # dsh_session_log via registerExclusion. Per-value redaction of this
+        # channel is unavailable on 0.2.2-rc.5 (no field-level rewrite seam).
+        outboundGateEnabled: true

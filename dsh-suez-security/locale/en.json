@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "SUEZ Security",
+    "description": "Local security guard for the workbench: sensitive-data scan, DPAPI credential vault with ACL hardening, outbound data-flow disclosure"
+  }
+}

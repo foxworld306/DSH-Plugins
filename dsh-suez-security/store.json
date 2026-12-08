@@ -1,0 +1,31 @@
+{
+  "description": {
+    "zh": "工作台本地安全护栏：敏感数据扫描（凭据/会话日志等敏感面，只输出掩码）、凭据文件透明加密（EFS）与上锁（ACL）、DPAPI 凭据保险箱、新装软件安装时门禁、遥测出机脱敏与会话日志出机门禁、出机数据披露页。安装后自动按最佳实践配置，同事无需任何操作。",
+    "en": "Local security guard for the workbench (web): sensitive-data scanner over ~/.dsh (masked output only), transparent credentials-file encryption (EFS) + ACL locking, DPAPI credential vault, install-time gate for new plugins/skills, outbound telemetry redaction and session-log outbound gate, and an outbound data-flow disclosure page. Runs the best-practice setup automatically after install; no operator action needed."
+  },
+  "releases": [
+    {
+      "version": "0.11.0",
+      "date": "2026-12-08",
+      "breaking": false,
+      "notes": {
+        "zh": [
+          "npm 首发：安全体检（P3 敏感数据扫描，只输出掩码）+ 凭据文件 EFS 透明加密 + ACL 上锁 + DPAPI 保险箱（P11）",
+          "安装后约 15 秒自动完成最佳实践设置，幂等，无需点击；设置页白话说明，技术细节默认折叠",
+          "新装软件门禁（P7b）：安装时静态扫描插件行与技能目录，危险项可在重启启用前一键隔离",
+          "出机脱敏（P2）：宿主遥测瀑布上的唯一脱敏规则，8 类敏感值出机前替换为 [REDACTED]",
+          "会话日志出机门禁（P1）：默认全部拦截 DeepSeek 官方通道的 dsh_session_log 字段（经宿主原生 registerExclusion），模型调用不受影响",
+          "本插件自身零出机：所有路由仅监听宿主 loopback 端口并经过信任围栏"
+        ],
+        "en": [
+          "First npm release: sensitive-data scanner (P3, masked output only) + EFS transparent credentials-file encryption + ACL locking + DPAPI vault (P11)",
+          "Best-practice setup runs automatically ~15s after install; idempotent, no clicks; settings page in plain language with details collapsed by default",
+          "Install-time gate (P7b): static scan of installed plugin rows and skills; dangerous items can be quarantined before the next restart activates them",
+          "Outbound redaction (P2): the only redaction rule on the host's telemetry waterfall — 8 sensitive value classes replaced with [REDACTED] before leaving the host",
+          "Session-log outbound gate (P1): blocks the dsh_session_log field on the DeepSeek official channel by default (host-native registerExclusion); model calls unaffected",
+          "The plugin itself is zero-outbound: all routes listen on the host's loopback port only, behind a trust fence"
+        ]
+      }
+    }
+  ]
+}
