@@ -10,6 +10,24 @@
 - **0.5.2**：`SKILL.md` 随包双通道自注册，`~/.dsh/skills/outlook-owa` 独立副本退役
   （包注册优先，旧副本可删）。
 
+## [0.7.0] — 2026-12-08
+
+新增邮件附件下载。
+
+### 新增
+
+- **`outlook_owa_save_attachment`**：按序号（1 起）下载邮件附件到本地文件。
+  用法：先 `outlook_owa_read_mail` 看附件名与顺序，再传 `index` 取文件；
+  `out` 指定目标目录（默认 `Documents\owa-attachments`）。返回落盘路径，
+  agent 之后可直接用 read / read_pdf 等工具打开。
+  - 实现走 EWS `GetItem(AllProperties)` → `GetAttachment`，内容 base64 落盘；
+    文件名做 Windows 非法字符清理与重名加序号。
+  - 单附件 **25MB 上限**（内容走页面内 base64，超限会撑爆标签页，工具直接报错
+    提示去浏览器手动下载）；**ItemAttachment**（作为附件转发的邮件/日程）
+    不是文件流，明确报错不展开。
+  - 逻辑平移自独立脚本 `attach.mjs`，发布前在同一邮箱实测：list/save 端到端
+    通过，docx 落盘后经 zip 中央目录 CRC 逐条校验完整（19/19）。
+
 ## [0.6.1] — 2026-12-01
 
 **无功能变更**，仅修正发布元数据。

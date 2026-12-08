@@ -17,7 +17,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import z from '@deepseek-ai/schemastery';
 
-import { createEvent, createMessage, deleteItem, findMail, listEvents, readMail } from './api.js';
+import { createEvent, createMessage, deleteItem, findMail, listEvents, readMail, saveAttachment } from './api.js';
 import { defineTool } from './dsh.js';
 import { formatEvents, formatMailList, formatMessage } from './format.js';
 import { OwaSession } from './session.js';
@@ -212,6 +212,23 @@ export function apply(ctx, config = {}) {
     },
     output: OUTPUT,
     execute: serial(async (args) => formatMessage(await readMail(session, args.id))),
+  }));
+
+  register(defineTool({
+    name: 'outlook_owa_save_attachment',
+    description: '下载邮件附件到本地文件。先用 outlook_owa_read_mail 看附件名与顺序，再用本工具按序号（1 起）取文件。返回落盘路径，之后可用 read/read_pdf 等工具打开。限制：转发邮件类附件（ItemAttachment）与超过 25MB 的附件不支持。',
+    parameters: {
+      id: { type: 'string', required: true, description: '邮件 ItemId，从列表或搜索结果里获取' },
+      index: { type: 'number', required: true, description: '附件序号（1 起），顺序与 outlook_owa_read_mail 输出的附件列表一致' },
+      out: { type: 'string', description: '目标目录（绝对或相对路径）。默认 C:\\Users\\<用户>\\Documents\\owa-attachments' },
+    },
+    output: OUTPUT,
+    execute: serial(async (args) => {
+      const r = await saveAttachment(session, { id: args.id, index: args.index, outDir: args.out });
+      const sizeKb = r.size >= 1048576 ? `${(r.size / 1048576).toFixed(2)} MB` : r.size >= 1024 ? `${(r.size / 1024).toFixed(1)} KB` : `${r.size} B`;
+      const note = r.declaredSize != null && r.declaredSize !== r.size ? `（EWS 声明大小 ${r.declaredSize}，与实收不一致属正常）` : '';
+      return `已下载附件：${r.name}\n路径：${r.file}\n大小：${sizeKb}${note}${r.contentType ? `\n类型：${r.contentType}` : ''}\n之后可用 read / read_pdf 等工具打开该文件。`;
+    }),
   }));
 
   register(defineTool({

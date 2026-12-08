@@ -22,6 +22,7 @@ description: "Use for ANY operation on the SUEZ mailbox (rio.zhao@suez.com) via 
 | `outlook_owa_list_mail` | 按时间范围列邮件（默认 inbox；folder：inbox/drafts/sentitems/deleteditems/junk/archive/all（全邮箱）/AAMk·AQMk 文件夹 ID/自定义文件夹精确显示名；时间过滤=分页拉取+本地筛选） |
 | `outlook_owa_search_mail` | 关键词搜索。**用户问“某人最新的邮件/跨文件夹找邮件”时传 folder=all**（全邮箱含自定义文件夹，前 5 条带文件夹归因）。本租户服务端 AQS 全网不可用，实际=分页拉取+本地子串匹配：纯关键词最多扫 4 页/1000 封，all 模式 6 页/约 1500 封 |
 | `outlook_owa_read_mail` | 按 id 读单封全文（id 取自 list/search 结果） |
+| `outlook_owa_save_attachment` | 下载邮件附件到本地文件（v0.7.0）。先 read_mail 看附件名与顺序，再按 index（1 起）取；`out` 指定目标目录，默认 `Documents\owa-attachments`。返回落盘路径，之后用 read/read_pdf 打开。不支持转发邮件类附件（ItemAttachment）与 >25MB 附件（提示用户浏览器手动下） |
 | `outlook_owa_draft_mail` | 存草稿（不发送） |
 | `outlook_owa_send_mail` | 真正发送。仅当用户明确要求发出并确认收件人/内容后，且 `confirm=true` |
 | `outlook_owa_delete` | 删邮件/日程。`confirm=true` 必须；`hard=true` 永久删除；日程 `notify` 控制是否发取消通知 |
@@ -45,8 +46,10 @@ description: "Use for ANY operation on the SUEZ mailbox (rio.zhao@suez.com) via 
 
 - **跨文件夹（0.6.0 起）**：`folder=all` = 全邮箱（AllItems 虚拟文件夹，ID 运行时按名解析）；自定义文件夹可传精确显示名（大小写不敏感，经“GetItem→ParentFolderId → GetFolder→分区根 → FindFolder”三调用链解析用户分区树，10 分钟缓存）或 AAMk/AQMk 文件夹 ID。未知文件夹名 = 显式报错并列出本邮箱顶层文件夹（**不再静默回退 inbox**）。
 - **搜索深度上限**：全邮箱搜索扫最近 6 页≈1500 封、inbox 搜索 4 页≈1000 封。0 命中时输出会注明扫描量——如实告知用户“最近 N 封里没有”，不要谎称“没有这封邮件”。
+- **附件下载**：内容走页面内 base64，单附件 >25MB 会被工具拒绝（会撑爆标签页）；ItemAttachment（作为附件转发的邮件/日程）不是文件流，工具明确报错不展开。EWS 声明大小与实收不符时属正常（工具输出里会注明），以实收字节为准。
 - **EWS/JSON 形状坑（排错用，插件内部已规避）**：FindFolder/GetFolder 的 AdditionalProperties 只接受纯 FieldURI（FolderDisplayName/ParentFolderId/TotalCount/UnreadCount），带 `Folder/` 前缀直接 400；GetFolder 的 FolderIds 不能为空数组（空数组 → 500 “Id is malformed”）；FindItem 的 ItemShape 加 ParentFolderId 会被网关静默忽略（不报错也不返回）→ 归因只能走单条 GetItem(AllProperties)；批量 GetItem（多 ItemId）未证实可用。FindFolder@root 只返回系统分区（约 118 个，含 AllItems），用户文件夹在另一分区。AQS 全网不可用（含 AllItems 下）：HTTP 200 + ErrorFolderExists（残留 EWS Search 文件夹）。
 ## 历史
+- 2026-12-08：v0.7.0 新增 `outlook_owa_save_attachment`：按序号下载邮件附件到本地（GetItem→GetAttachment，base64 落盘；25MB 上限；ItemAttachment 明确报错；重名加序号）。逻辑平移自已实测的独立脚本 attach.mjs（同日 list/save 端到端验证通过，docx 完整性经中央目录 CRC 校验 19/19）。
 - 2026-12-01：v0.6.1（无功能变更）修正 npm 包仓库链接（原指向 404 的 `foxworld/dsh-plugin-outlook-owa`，被插件市场校验过滤），改为真实的 `foxworld306/DSH-Plugins` monorepo。
 - 2026-12-01：v0.6.0 跨文件夹修复（all 真正全邮箱 / 名称→ID / 翻页 bug / top-5 归因 / 未知名称显式报错）；probe11-23 在本租户邮箱实测确认上述形状与分区行为。
 - 2026-11-05：agent 误载旧 COM 技能后自写 pwsh COM 脚本读日历，绕过 OWA 方案 → 旧技能移出于技能目录。

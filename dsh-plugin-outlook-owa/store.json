@@ -5,6 +5,21 @@
   },
   "releases": [
     {
+      "version": "0.7.0",
+      "date": "2026-12-08",
+      "breaking": false,
+      "notes": {
+        "zh": [
+          "新增 outlook_owa_save_attachment：按序号下载邮件附件到本地文件（默认 Documents\\owa-attachments，out 可改）",
+          "单附件 25MB 上限；转发邮件类附件（ItemAttachment）明确报错"
+        ],
+        "en": [
+          "New outlook_owa_save_attachment: download an email attachment to a local file by index (default Documents\\owa-attachments, override with out)",
+          "25MB per-attachment cap; forwarded-item attachments (ItemAttachment) error explicitly"
+        ]
+      }
+    },
+    {
       "version": "0.6.1",
       "date": "2026-12-01",
       "breaking": false,

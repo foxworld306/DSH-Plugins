@@ -78,6 +78,7 @@ dsh plugin --profile web add ./dsh-plugin-outlook-owa-0.6.1.tgz
 | `outlook_owa_list_mail` | 按时间范围列邮件 | 支持 `今天/昨天/本周/上月/今年/last_7d`，可加 `上午/下午/晚上`；`folder` 支持 `all`（全邮箱）、自定义文件夹名、文件夹 ID |
 | `outlook_owa_search_mail` | 关键词搜索，可叠加时间范围 | `folder=all` 可搜全邮箱（含自定义文件夹，前 5 条带文件夹归因）；见下文“已知限制” |
 | `outlook_owa_read_mail` | 读单封邮件全文 | id 来自列表结果 |
+| `outlook_owa_save_attachment` | 下载邮件附件到本地文件 | 按序号（1 起）取；`out` 指定目录，默认 `Documents\owa-attachments`；>25MB 与转发邮件类附件不支持 |
 | `outlook_owa_draft_mail` | 存草稿 | 不会发送 |
 | `outlook_owa_send_mail` | 真正发送 | 必须显式 `confirm: true` |
 | `outlook_owa_delete` | 删除邮件/日程 | 必须显式 `confirm: true` |
@@ -175,6 +176,7 @@ node install.mjs                          # 跑一遍安装流程（等价于双
 
 完整更新说明（含行为变更、已知限制、未发布的本地迭代）见 [CHANGELOG.md](CHANGELOG.md)。一行摘要：
 
+- **0.7.0（2026-12-08）**：新增 `outlook_owa_save_attachment`——按序号下载邮件附件到本地文件（默认 `Documents\owa-attachments`，`out` 可改；单附件 25MB 上限；转发邮件类附件明确报错）。先 `outlook_owa_read_mail` 看附件名与顺序，再按 index 取，落盘后可直接 read。
 - **0.6.1（2026-12-01）**：无功能变更。修正 npm 包的 `repository`/`homepage`/`bugs` 字段——原指向不存在的仓库 `foxworld/dsh-plugin-outlook-owa`（404），导致公司插件市场按仓库归属校验时把 0.6.0 过滤掉；现指向真实仓库 `foxworld306/DSH-Plugins` monorepo（插件位于其 `dsh-plugin-outlook-owa/` 子目录）。
 - **0.6.0（2026-12-01）**：跨文件夹支持——`folder=all` 经 AllItems 虚拟文件夹真正搜/列全邮箱（旧版把 `all` 强改回 inbox，即“只在 inbox 查”的 bug）；`folder` 新增 AAMk/AQMk 文件夹 ID 与自定义文件夹精确显示名（运行时解析用户分区树）；纯关键词搜索修复只扫 1 页（250 封）的翻页 bug（现扫至够数或 4/6 页上限）；`all` 模式结果前 5 条带文件夹归因；子串匹配新增发件人显示名（按人名搜可命中）；未知文件夹名由静默回退 inbox 改为显式报错（**行为变更**）。
 - **0.5.2**：SKILL.md 收编进包并双通道自注册；`DISTINGUISHED` 补 `calendar` 键；`session.js` 超时三连（握手 10s / CDP 请求 45s / in-page fetch AbortController）。更早版本见 npm 版本历史。

@@ -21,6 +21,9 @@
 
 import { OwaSession } from './session.js';
 import { fmtLocal } from './time.js';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 const DISTINGUISHED = { inbox: 'inbox', drafts: 'drafts', sent: 'sentitems', sentitems: 'sentitems', deleted: 'deleteditems', deleteditems: 'deleteditems', junk: 'junkemail', junkemail: 'junkemail', archive: 'archive', calendar: 'calendar' };
 
@@ -330,6 +333,91 @@ export async function readMail(session, id) {
   const it = (msg.Items && msg.Items[0]) || null;
   if (!it) throw new Error('找不到这封邮件（可能已被移动或删除）');
   return it;
+}
+
+// ---------- 附件下载（v0.7.0） ----------
+
+/** 附件走页面内 base64：超过此值会撑爆标签页内存，宁可报错让用户去浏览器手动下。 */
+const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
+
+/** 安全文件名：去掉 Windows 非法字符，长名截断，重名加序号。 */
+function safeAttachmentName(name, used) {
+  let base = String(name || 'attachment').replace(/[\\/:*?"<>|\r\n\t]/g, '_').trim() || 'attachment';
+  if (base.length > 150) {
+    const ext = path.extname(base).slice(0, 20);
+    base = base.slice(0, 140) + ext;
+  }
+  let candidate = base;
+  let n = 1;
+  while (used.has(candidate.toLowerCase())) {
+    const ext = path.extname(base);
+    const stem = path.basename(base, ext);
+    candidate = `${stem} (${++n})${ext}`;
+  }
+  used.add(candidate.toLowerCase());
+  return candidate;
+}
+
+/**
+ * 下载邮件的第 index 个附件（1 起）到目录。返回 { name, file, size, contentType, declaredSize }。
+ * 限制：ItemAttachment（作为附件转发的邮件/日程）不支持展开；单附件 > 25MB 拒绝。
+ */
+export async function saveAttachment(session, { id, index, outDir }) {
+  const n = Number(index);
+  if (!Number.isInteger(n) || n < 1) throw new Error('index 必须是 >=1 的整数（附件序号，1 起）');
+  const r = await session.call('GetItem', {
+    __type: 'GetItemRequest:#Exchange',
+    ItemShape: { __type: 'ItemResponseShape:#Exchange', BaseShape: 'AllProperties' },
+    ItemIds: [{ __type: 'ItemId:#Exchange', Id: id }],
+  });
+  const msg = OwaSession.message(r);
+  OwaSession.ensureOk(r, msg);
+  const it = (msg.Items && msg.Items[0]) || null;
+  if (!it) throw new Error('找不到这封邮件（可能已被移动或删除）');
+  const atts = it.Attachments || [];
+  if (!atts.length) throw new Error('这封邮件没有附件');
+  if (n > atts.length) throw new Error(`序号 ${n} 超出范围（共 ${atts.length} 个附件：${atts.map((a, i) => `${i + 1}.${a.Name}`).join('，')}）`);
+  const att = atts[n - 1];
+  if (/ItemAttachment/i.test(att.__type || '')) {
+    throw new Error(`「${att.Name}」是作为附件转发的邮件/日程，不是文件流，暂不支持展开`);
+  }
+  if (!att.AttachmentId || !att.AttachmentId.Id) {
+    throw new Error(`附件「${att.Name}」没有 AttachmentId，无法下载`);
+  }
+  if (att.Size != null && att.Size > MAX_ATTACHMENT_BYTES) {
+    throw new Error(`「${att.Name}」有 ${Math.round(att.Size / 1048576)}MB，超过 25MB 上限（走页面内存会撑爆标签页），请在浏览器里手动下载`);
+  }
+  const gr = await session.call('GetAttachment', {
+    __type: 'GetAttachmentRequest:#Exchange',
+    AttachmentIds: [{
+      __type: 'AttachmentIdType:#Exchange',
+      Id: att.AttachmentId.Id,
+      RootItemId: att.AttachmentId.RootItemId,
+      RootItemChangeKey: att.AttachmentId.RootItemChangeKey,
+    }],
+    AttachmentsShape: { __type: 'ItemResponseShape:#Exchange', BaseShape: 'AllProperties' },
+  });
+  const gmsg = OwaSession.message(gr);
+  OwaSession.ensureOk(gr, gmsg);
+  const got = (gmsg.Attachments && gmsg.Attachments[0]) || null;
+  if (!got) throw new Error('响应里没有附件内容');
+  if (!got.Content) throw new Error(`「${att.Name}」响应缺少 Content 字段（可能被租户策略阻止下载）`);
+  const bytes = Buffer.from(got.Content, 'base64');
+  if (bytes.length > MAX_ATTACHMENT_BYTES) {
+    throw new Error(`「${att.Name}」实际 ${Math.round(bytes.length / 1048576)}MB，超过 25MB 上限，请在浏览器里手动下载`);
+  }
+  const dir = path.resolve(outDir || path.join(os.homedir(), 'Documents', 'owa-attachments'));
+  fs.mkdirSync(dir, { recursive: true });
+  const used = new Set(fs.existsSync(dir) ? fs.readdirSync(dir).map((f) => f.toLowerCase()) : []);
+  const file = path.join(dir, safeAttachmentName(att.Name, used));
+  fs.writeFileSync(file, bytes);
+  return {
+    name: att.Name || got.Name,
+    file,
+    size: bytes.length,
+    contentType: att.ContentType || got.ContentType || '',
+    declaredSize: att.Size ?? null,
+  };
 }
 
 function recipients(value) {
