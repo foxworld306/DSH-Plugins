@@ -336,6 +336,7 @@ window.__ModuleLoader__.load({
       "outb.applyFail": "应用失败：{code}",
       "outb.redactNote": "「逐条打码」模式在当前版本不可用：宿主没有提供改写单个字段的接口，只能整体放行或整体拦截。该需求已记录给上游，开放后会自动补齐。",
       "outb.exclMissing": "注意：本插件的拦截能力依赖工作台的会话日志服务，当前不可用，「全部拦截 / 按会话拦截」不会生效，仅「仅观察」可用。",
+      "outb.exclDormant": "该通道在本机未启用（当前模型路由不含官方渠道接口），会话日志不会随请求出机，无需拦截。",
       "outb.gateOff": "门禁已在插件配置中关闭（outboundGateEnabled=false），本区块仅展示。",
       "outb.why": "为什么需要它：切换到官方渠道后，对话记录会随请求离开本机。若对话里出现过密钥、口令，它们会跟着日志一起发出去。本门禁提供「统计暴露面 + 按需拦截」，且完全在本机决定，不依赖任何外部服务。"
     };
@@ -580,6 +581,7 @@ window.__ModuleLoader__.load({
       "outb.applyFail": "Apply failed: {code}",
       "outb.redactNote": "“Per-value redaction” is unavailable on the current host version: the host exposes no hook to rewrite a single field, so the channel can only be passed through or blocked wholesale. This request is logged upstream and will land once the seam opens.",
       "outb.exclMissing": "Note: blocking depends on the workbench’s session-log service, which is currently unavailable — “Block all / Block by session” will not take effect; only “Observe only” works.",
+      "outb.exclDormant": "That channel is not active on this machine (the current model route contains no official-channel endpoint), so session logs are not sent out with requests — nothing to block.",
       "outb.gateOff": "The gate is disabled in plugin config (outboundGateEnabled=false); this block is read-only.",
       "outb.why": "Why: once an official AI route is active, conversation records leave this machine with the request. If a key or password ever appeared in the chat, it goes out with the log. This gate gives you “exposure tally + on-demand blocking”, decided entirely on this machine, with no external service."
     };
@@ -1411,7 +1413,11 @@ window.__ModuleLoader__.load({
             armed ? t("outb.channelOn") : t("outb.channelOff"))
           : null,
         cur && !cur.gateEnabled ? e("div", { className: "dss-sub" }, t("outb.gateOff")) : null,
-        cur && cur.gateEnabled && !exclOk ? e("div", { className: "dss-warn" }, t("outb.exclMissing")) : null,
+        cur && cur.gateEnabled && !exclOk
+          ? armed
+            ? e("div", { className: "dss-warn" }, t("outb.exclMissing"))
+            : e("div", { className: "dss-sub" }, t("outb.exclDormant"))
+          : null,
         // exposure tally
         e("div", null,
           e("div", { className: "dss-sub" }, t("outb.exposure") + "　" + t("outb.exposureHint")),

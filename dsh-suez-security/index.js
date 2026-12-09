@@ -319,7 +319,7 @@ export function apply(ctx, config) {
             const efsSt = await efsProbe(false);
             http.sendJson(res, 200, {
               name: "dsh-suez-security",
-              version: "0.11.0",
+              version: "0.12.0",
               platform: platform(),
               dshHome,
               profileName,

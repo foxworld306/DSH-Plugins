@@ -1,6 +1,6 @@
 # dsh-suez-security
 
-DSH（DeepSeek Harness）本地安全护栏插件。对应安全审计 PRD 的 **MVP v1.0 + v1.1（P4、P7b、P2、P1）**（当前 v0.11.0）：
+DSH（DeepSeek Harness）本地安全护栏插件。对应安全审计 PRD 的 **MVP v1.0 + v1.1（P4、P7b、P2、P1）**（当前 v0.12.0）：
 
 | 能力 | PRD 条目 | 说明 |
 |---|---|---|

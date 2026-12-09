@@ -12,7 +12,7 @@ DeepSeek Harness（DSH）个人插件集合 — Rio Zhao（SUEZ Asia）。
 | [dsh-plugin-outlook-owa](./dsh-plugin-outlook-owa) | 0.7.0 | 读写 Outlook Web（OWA）邮件与日历、下载邮件附件，复用本机浏览器会话，自带技能文档（SKILL.md） |
 | [dsh-suez-office](./dsh-suez-office) | 1.0.3 | SUEZ 的 Office 工具箱：模板模式或自由排版的 PPTX（29 原型 + 13 原生图表）、Word / Excel / PDF 的生成与编辑、批注与修订清洗，全部走包门禁 + 真实渲染质检 |
 | [dsh-suez-websearch](./dsh-suez-websearch) | 1.0.0 | 内网 SearXNG 接入：把 SUEZ 内网 SearXNG 注册为内置 `web_search` 的搜索 provider，免 API key，自动钉住 web 行，可用 `SEARXNG_BASE_URL` 换地址 |
-| [dsh-suez-security](./dsh-suez-security) | 0.11.0 | 本地安全护栏：敏感数据扫描（只出掩码）、凭据文件透明加密（EFS）与上锁（ACL）、DPAPI 凭据保险箱、新装软件安装时门禁、出机脱敏与会话日志出机门禁、出机数据披露页 |
+| [dsh-suez-security](./dsh-suez-security) | 0.12.0 | 本地安全护栏：敏感数据扫描（只出掩码）、凭据文件透明加密（EFS）与上锁（ACL）、DPAPI 凭据保险箱、新装软件安装时门禁、出机脱敏与会话日志出机门禁、出机数据披露页 |
 
 ## 安装
 

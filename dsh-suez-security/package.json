@@ -1,6 +1,6 @@
 {
   "name": "dsh-suez-security",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "description": "Local security guard for the workbench (web): P3 sensitive-data scanner over ~/.dsh, P11 DPAPI credential vault + credentials-file ACL hardening (honest 'blocked by host seam' status for provider integration), P5 outbound data-flow disclosure page. All routes same-origin, fenced; secrets never leave the host.",
   "type": "module",
   "main": "index.js",
