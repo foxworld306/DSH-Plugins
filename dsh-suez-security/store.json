@@ -1,9 +1,30 @@
 {
   "description": {
-    "zh": "工作台本地安全护栏：敏感数据扫描（凭据/会话日志等敏感面，只输出掩码）、凭据文件透明加密（EFS）与上锁（ACL）、DPAPI 凭据保险箱、新装软件安装时门禁、遥测出机脱敏与会话日志出机门禁、出机数据披露页。安装后自动按最佳实践配置，同事无需任何操作。",
-    "en": "Local security guard for the workbench (web): sensitive-data scanner over ~/.dsh (masked output only), transparent credentials-file encryption (EFS) + ACL locking, DPAPI credential vault, install-time gate for new plugins/skills, outbound telemetry redaction and session-log outbound gate, and an outbound data-flow disclosure page. Runs the best-practice setup automatically after install; no operator action needed."
+    "zh": "工作台本地安全护栏：敏感数据扫描（凭据/会话日志等敏感面，只输出掩码）、凭据文件透明加密（EFS）与上锁（ACL）、DPAPI 凭据保险箱、新装软件安装时门禁、遥测出机脱敏与会话日志出机门禁、出机数据披露页、沙箱临时目录搬家与守护（被清理工具误删后自动按原名字重建并恢复权限）。安装后自动按最佳实践配置，同事无需任何操作。",
+    "en": "Local security guard for the workbench (web): sensitive-data scanner over ~/.dsh (masked output only), transparent credentials-file encryption (EFS) + ACL locking, DPAPI credential vault, install-time gate for new plugins/skills, outbound telemetry redaction and session-log outbound gate, outbound data-flow disclosure page, and sandbox temp-dir relocation + guard (a deleted dir is rebuilt under the same name with its ACLs replayed). Runs the best-practice setup automatically after install; no operator action needed."
   },
   "releases": [
+    {
+      "version": "0.13.0",
+      "date": "2026-12-10",
+      "breaking": false,
+      "notes": {
+        "zh": [
+          "新增沙箱临时目录守护（P12）：命令沙箱的私有临时目录原来落在系统 Temp，被清理工具/存储感知/杀毒误删后，该进程内每条受限命令连环失败（2026-12-08 实测事故）",
+          "两层防御：①进程级把 TMP/TEMP 搬到 ~/.dsh-security/sandbox-temp（用户零操作，mkdtemp→runner→ACL 锁文件整链跟随）；②守护每 5 秒巡检，被删目录按原名字重建并通过 @deepseek-ai/dsh-sandbox-windows-acl 重放 ACL（temp 写 SID 是路径的确定性 sha256，宿主 provider 缓存的 grant 无需变动，下一条命令直接恢复）",
+          "诚实边界：删除到重建间约 5 秒窗口内触发的命令会失败一次（对话自动重试）；被删文件内容不可恢复；比巡检更快的删除者靠搬家兜住。仅 Windows，非 Windows 或配置关闭时自动跳过",
+          "一键安全设置新增第 5 步（搬家＋守护建档）；设置页新增「沙箱临时目录守护」区块（在册目录、重建记录、最近错误）；启动时清理新旧位置超 7 天的 dsh-* 残留",
+          "新增依赖 @deepseek-ai/dsh-sandbox-windows-acl 0.2.2-rc.5（公开 npm 包）"
+        ],
+        "en": [
+          "New sandbox temp-dir guard (P12): the command sandbox's private temp dir used to live in system Temp; when an external cleaner deleted it, every constrained command in the process failed in a chain (measured incident, 2026-12-08)",
+          "Two defenses: (1) process-level TMP/TEMP relocation to ~/.dsh-security/sandbox-temp (zero user action; mkdtemp → runner → ACL lock files all follow); (2) a 5-second poller that rebuilds a deleted dir under the SAME name and replays its ACLs via @deepseek-ai/dsh-sandbox-windows-acl (the temp write SID is a deterministic sha256 of the path, so the provider's cached grant stays valid and the next command simply works)",
+          "Honest limits: a command firing in the ~5 s delete-to-rebuild window fails once (the conversation retries); deleted file CONTENT cannot be restored; a cleaner faster than the poll is out-raced by the relocation. Windows only; skipped automatically elsewhere or when disabled",
+          "One-click setup gains step 5 (relocation + guard baseline); the settings page gains a sandbox temp-dir guard block (dirs on watch, rebuild history, recent errors); stale dsh-* leftovers older than 7 days are cleaned at startup from both the old and the new root",
+          "New dependency: @deepseek-ai/dsh-sandbox-windows-acl 0.2.2-rc.5 (public npm package)"
+        ]
+      }
+    },
     {
       "version": "0.12.0",
       "date": "2026-12-09",

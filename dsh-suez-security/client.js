@@ -96,16 +96,17 @@ window.__ModuleLoader__.load({
      * sentence of what/why; technical terms live behind <details>.
      * ---------------------------------------------------------------- */
     const zh = {
-      "settings.title": "Workbench 安全",
+      "settings.title": "安全中心",
       "root.sub": "保护这个工作台存在你电脑上的敏感数据：对话记录、API 密钥、凭据文件等。本插件的全部操作都只在本机进行，不向任何外部服务器发送数据。",
 
       "setup.title": "一键安全设置（推荐）",
-      "setup.sub": "不确定该点什么？点下面这个按钮就行。它会自动完成四件事，每一步都可撤销、不会破坏现有功能：",
+      "setup.sub": "不确定该点什么？点下面这个按钮就行。它会自动完成五件事，每一步都可撤销、不会破坏现有功能：",
       "setup.autoNote": "无需手动点击：工作台启动约 15 秒后会自动执行一次（下方结果即为自动运行的记录）。按钮仅用于想手动重跑时。",
       "setup.step1": "对工作台的数据做一次「安全体检」（只读取，不修改任何文件）",
       "setup.step2": "给凭据文件上锁：只有你本人的 Windows 账号能读取（可随时恢复原样）",
       "setup.step3": "把「当前未在使用」的凭据复制进本机加密保险箱（原文件不动，密钥文件被偷/同步到云盘也读不出来）",
       "setup.step4": "把凭据文件本身变成「透明加密」：磁盘上存的是密文，但工作台和你本人照常使用、完全无感",
+      "setup.step5": "确认沙箱临时工作区已搬出系统 Temp（防清理工具误删导致命令连环失败），且守护就绪：被删会自动按原名字重建并恢复权限",
       "setup.run": "🛡️ 一键安全设置",
       "setup.running": "正在设置，可能需要约 1 分钟…",
       "setup.rerun": "重新运行",
@@ -126,6 +127,10 @@ window.__ModuleLoader__.load({
       "setup.l4SkipWin": "④ 加密步骤已跳过（此功能仅限 Windows 系统）。",
       "setup.l4SkipNoFile": "④ 加密步骤已跳过（未找到凭据文件）。",
       "setup.l4Fail": "④ 加密失败（{code}），可稍后在「凭据文件透明加密」区块手动处理。",
+      "setup.l5Ok": "⑤ 沙箱临时工作区已就位（{observed} 个会话沙箱在册，位置 {root}）：被外部清理删掉会在几秒内按原名字重建并恢复权限，期间最多一次命令重试。",
+      "setup.l5SkipWin": "⑤ 沙箱守护步骤已跳过（此功能仅限 Windows 系统）。",
+      "setup.l5SkipOff": "⑤ 沙箱守护已在配置中关闭，跳过。",
+      "setup.l5Fail": "⑤ 沙箱守护步骤失败（{code}），可稍后在「沙箱临时目录守护」区块查看。",
       "setup.activeNote": "注意：{refs} 是当前模型正在使用的凭据，没有移动它们（移走会导致模型立即断线）。",
 
       "status.title": "当前状态",
@@ -231,6 +236,26 @@ window.__ModuleLoader__.load({
       "status.efsOn": "已加密",
       "status.efsOff": "未加密",
       "status.efsNone": "不适用",
+      "status.sbxChip": "沙箱守护",
+      "status.sbxOn": "守护中（{n} 个会话沙箱在册）",
+      "status.sbxOff": "未启用（仅 Windows / 已关闭）",
+
+      "sbx.title": "沙箱临时目录守护",
+      "sbx.hint": "执行命令的沙箱需要一块私有临时空间（dsh-开头的小文件夹）。它原来放在系统 Temp 里，清理工具、Windows 存储感知、杀毒软件都可能顺手删掉它；一旦被删，后续每条命令都会失败，直到重启工作台。本插件做两件事：把它搬出系统 Temp；盯着它，被删了就按原名字重建并把权限恢复。",
+      "sbx.relocated": "临时目录位置（已搬出系统 Temp）",
+      "sbx.notRelocated": "临时目录位置（未搬移）",
+      "sbx.observed": "当前在册的沙箱临时目录",
+      "sbx.none": "（当前没有活动会话沙箱）",
+      "sbx.restoredTitle": "本进程内自动重建记录",
+      "sbx.restoredNone": "（尚无重建记录）",
+      "sbx.lastTick": "上次检查",
+      "sbx.lastRestore": "上次重建",
+      "sbx.interval": "检查间隔",
+      "sbx.err": "最近一次错误",
+      "sbx.note": "注意两点：删除到重建之间约有 {ms} 毫秒窗口，窗口里触发的命令会失败一次（对话会自动重试）；被删掉的文件内容无法恢复，受影响的命令需要重跑。",
+      "sbx.off": "此功能仅限 Windows，或已在配置中关闭（sandboxTempGuardEnabled=false）。",
+      "sbx.loadError": "加载失败",
+      "sbx.why": "为什么需要它：2026-12-08 实测事故中，某用户的沙箱临时目录被外部清理删掉后，该进程内所有受限命令连环失败、模型连续弹提权确认。搬家（治本）+ 守护（兜底）后，最坏情况是重试一次命令，不再需要重启工作台。",
 
       "hyg.title": "密钥轮换提醒（凭据卫生检查）",
       "hyg.hint": "检查「当前正在用的 API 密钥」是否还残留在历史文件里（对话记录、日志等）。密钥一旦出现在历史记录里，即使凭据文件本身已经加密，旧痕迹里的旧密钥仍可被找到——**轮换（换一个新密钥）才是彻底的解决办法**。本检查只读、不修改任何文件；下面的「复制轮换指引」会生成一段可直接发给服务商的文字（本插件不会替你执行轮换）。",
@@ -341,7 +366,7 @@ window.__ModuleLoader__.load({
       "outb.why": "为什么需要它：切换到官方渠道后，对话记录会随请求离开本机。若对话里出现过密钥、口令，它们会跟着日志一起发出去。本门禁提供「统计暴露面 + 按需拦截」，且完全在本机决定，不依赖任何外部服务。"
     };
     const en = {
-      "settings.title": "Workbench Security",
+      "settings.title": "Security Center",
       "root.sub": "Protects the sensitive data this workbench keeps on your machine: conversation logs, API keys, credential files. Everything this plugin does stays local — nothing is sent to any external server.",
 
       "setup.title": "One-click security setup (recommended)",
@@ -351,6 +376,7 @@ window.__ModuleLoader__.load({
       "setup.step2": "Lock the credentials file so only your Windows account can read it (reversible at any time)",
       "setup.step3": "Copy the credentials that are NOT in active use into a local encrypted vault (the original file is untouched)",
       "setup.step4": "Transparently encrypt the credentials file itself: ciphertext on disk, but the workbench and you keep using it normally, completely invisible",
+      "setup.step5": "Move the sandbox's private temp area out of system Temp (so temp cleaners cannot delete it and chain-fail every command) and arm the guard: a deleted dir is rebuilt under the same name with its permissions restored",
       "setup.run": "🛡️ One-click security setup",
       "setup.running": "Setting up, may take about a minute…",
       "setup.rerun": "Run again",
@@ -371,6 +397,10 @@ window.__ModuleLoader__.load({
       "setup.l4SkipWin": "④ Encryption step skipped (Windows only).",
       "setup.l4SkipNoFile": "④ Encryption step skipped (no credentials file found).",
       "setup.l4Fail": "④ Encryption failed ({code}); handle it later in the transparent-encryption block.",
+      "setup.l5Ok": "⑤ Sandbox temp area in place ({observed} session sandbox dirs on watch, at {root}): if an external cleaner deletes one, it is rebuilt under the same name with permissions restored within seconds — at most one retried command.",
+      "setup.l5SkipWin": "⑤ Sandbox guard step skipped (Windows only).",
+      "setup.l5SkipOff": "⑤ Sandbox guard is disabled in config; step skipped.",
+      "setup.l5Fail": "⑤ Sandbox guard step failed ({code}); see the sandbox temp-dir guard block for details.",
       "setup.activeNote": "Note: {refs} is/are the credential(s) the current model is using — they were not moved (moving them would disconnect the model).",
 
       "status.title": "Current state",
@@ -476,6 +506,26 @@ window.__ModuleLoader__.load({
       "status.efsOn": "encrypted",
       "status.efsOff": "not encrypted",
       "status.efsNone": "n/a",
+      "status.sbxChip": "sandbox guard",
+      "status.sbxOn": "watching ({n} session sandbox dirs)",
+      "status.sbxOff": "off (Windows only / disabled)",
+
+      "sbx.title": "Sandbox temp-dir guard",
+      "sbx.hint": "The command sandbox needs a private temp area (small folders starting with dsh-). It used to live in the system Temp, where cleaners, Windows storage sense, and AV can delete it; once gone, every following command fails until the workbench restarts. This plugin moves it out of system Temp and watches it: if a dir is deleted, it is rebuilt under the same name with its permissions restored.",
+      "sbx.relocated": "Temp dir location (moved out of system Temp)",
+      "sbx.notRelocated": "Temp dir location (not relocated)",
+      "sbx.observed": "Session sandbox temp dirs currently on watch",
+      "sbx.none": "(no active session sandboxes)",
+      "sbx.restoredTitle": "Auto-rebuilds in this process",
+      "sbx.restoredNone": "(none yet)",
+      "sbx.lastTick": "last check",
+      "sbx.lastRestore": "last rebuild",
+      "sbx.interval": "check interval",
+      "sbx.err": "recent error",
+      "sbx.note": "Two caveats: there is a ~{ms} ms window between a deletion and the rebuild; a command fired in that window fails once (the conversation retries). Deleted file CONTENT cannot be restored — affected commands must re-run.",
+      "sbx.off": "Windows only, or disabled in config (sandboxTempGuardEnabled=false).",
+      "sbx.loadError": "load failed",
+      "sbx.why": "Why: in a measured incident (2026-12-08) a user's sandbox temp dir was deleted by an external cleaner, after which every constrained command in that process failed in a chain and the model kept asking for privilege escalation. Relocation (durable) + guard (safety net) turns that into at most one retried command — no workbench restart.",
 
       "hyg.title": "Key rotation reminders (credential hygiene)",
       "hyg.hint": "Checks whether your CURRENT API keys still linger in historical files (conversation logs, system logs…). Once a key has appeared in history, encrypting the credentials file alone is not enough — the old copy is still findable. **Rotating the key (getting a new one) is the real fix.** This check is read-only and changes nothing; “Copy rotation request” builds text you can send to the key's provider (this plugin never rotates anything itself).",
@@ -734,6 +784,14 @@ window.__ModuleLoader__.load({
               : t("setup.l4Ok"))
             : t("setup.l4Fail").replace("{code}", s.efs.code || "?"));
         }
+        if (s.sandboxTemp) {
+          lines.push(s.sandboxTemp.ok
+            ? (s.sandboxTemp.skipped
+              ? (s.sandboxTemp.reason === "disabled" ? t("setup.l5SkipOff")
+                : t("setup.l5SkipWin"))
+              : t("setup.l5Ok").replace("{observed}", s.sandboxTemp.observed).replace("{root}", s.sandboxTemp.root || "?"))
+            : t("setup.l5Fail").replace("{code}", s.sandboxTemp.code || "?"));
+        }
       }
       return e("div", { className: "dss-block dss-hero" },
         e("div", { className: "dss-blockTitle" }, e(Dot, { ok: !!(result && result.ranAt) }), t("setup.title")),
@@ -743,7 +801,8 @@ window.__ModuleLoader__.load({
           e("li", null, t("setup.step1")),
           e("li", null, t("setup.step2")),
           e("li", null, t("setup.step3")),
-          e("li", null, t("setup.step4"))
+          e("li", null, t("setup.step4")),
+          e("li", null, t("setup.step5"))
         ),
         e("div", { className: "dss-actions" },
           e("button", { className: "dss-btn dss-btnHero", disabled: busy, onClick: run }, busy ? t("setup.running") : (result && result.ranAt ? t("setup.rerun") : t("setup.run")))
@@ -775,6 +834,9 @@ window.__ModuleLoader__.load({
       const efsOk = efsSt.present === false || efsSt.encrypted === true;
       const allOk = dp.ok !== false && locked;
       const redactOn = !!(state.redact && state.redact.enabled);
+      const sbx = state.sandbox || {};
+      const sbxGuard = sbx.guard || null;
+      const sbxOk = !!(sbx.enabled && sbxGuard);
       return e("div", { className: "dss-block" },
         e("div", { className: "dss-blockTitle" }, e(Dot, { ok: allOk, bad: allOk === false }), t("status.title") + " — " + (allOk ? t("status.good") : t("status.bad"))),
         e("div", { className: "dss-kv" },
@@ -782,6 +844,7 @@ window.__ModuleLoader__.load({
           e("span", { className: "dss-chip" + (locked ? " dss-chipOk" : " dss-chipHot") }, t("status.lock") + "：" + (locked ? t("status.lockOn") : t("status.lockOff"))),
           e("span", { className: "dss-chip" + (efsOk ? " dss-chipOk" : " dss-chipHot") }, t("status.efsChip") + "：" + efsText),
           e("span", { className: "dss-chip" + (redactOn ? " dss-chipOk" : " dss-chipHot") }, t("status.redactChip") + "：" + (redactOn ? t("status.redactOn") : t("status.redactOff"))),
+          e("span", { className: "dss-chip" + (sbxOk ? " dss-chipOk" : "") }, t("status.sbxChip") + "：" + (sbxOk ? t("status.sbxOn").replace("{n}", String(sbxGuard.observed ? sbxGuard.observed.length : 0)) : t("status.sbxOff"))),
           e("span", { className: "dss-chip" }, t("status.vault") + "：" + (vaultHas ? t("status.vaultHas").replace("{n}", "≥1") : t("status.vaultEmpty")))
         ),
         e(Tech, { t },
@@ -1088,6 +1151,57 @@ window.__ModuleLoader__.load({
                 e("div", { className: "dss-code", style: { fontSize: 11 } }, (st.recoveryCerts || []).join("\n"))
               )
               : null
+          ]
+      );
+    }
+
+    /* ---------------------------------------------------------------- *
+     * block 4b2 — sandbox temp-dir guard (P12, read-only live view)
+     * ---------------------------------------------------------------- */
+    function SandboxTempBlock({ t }) {
+      const [data, setData] = useState(null);
+      const [err, setErr] = useState(null);
+      const load = useCallback(async () => {
+        try {
+          const r = await getJson(P + "/sandbox-temp");
+          setData(r);
+          setErr(null);
+        } catch (e2) {
+          setErr(e2.code || String(e2));
+        }
+      }, []);
+      useEffect(() => {
+        load();
+      }, [load]);
+      const g = (data && data.guard) || null;
+      const restored = g && Array.isArray(g.restored) ? g.restored : [];
+      return e("div", { className: "dss-block" },
+        e("div", { className: "dss-blockTitle" },
+          e(Dot, { ok: !!(data && data.enabled) && !g ? undefined : !!(data && data.enabled) }),
+          t("sbx.title")),
+        err ? e("div", { className: "dss-msgErr" }, t("sbx.loadError") + " · " + err) : null,
+        data && !data.enabled
+          ? e("div", { className: "dss-blockHint" }, t("sbx.off"))
+          : [
+            e("div", { key: "hint", className: "dss-blockHint" }, t("sbx.hint")),
+            e("div", { key: "kv", className: "dss-kv" },
+              e(Kv, { k: data && data.relocated ? t("sbx.relocated") : t("sbx.notRelocated"), v: (data && data.root) || "—", code: true }),
+              e(Kv, { k: t("sbx.interval"), v: g && g.intervalMs ? String(g.intervalMs) + " ms" : "—", code: true }),
+              g && g.lastTickAt ? e(Kv, { k: t("sbx.lastTick"), v: fmtLocal(g.lastTickAt) || g.lastTickAt }) : null,
+              g && g.lastRestoredAt ? e(Kv, { k: t("sbx.lastRestore"), v: fmtLocal(g.lastRestoredAt) || g.lastRestoredAt }) : null
+            ),
+            e("div", { key: "obs", className: "dss-sub" }, t("sbx.observed")),
+            g && g.observed && g.observed.length > 0
+              ? e("div", { key: "obsList", className: "dss-code", style: { fontSize: 11 } }, g.observed.join("\n"))
+              : e("div", { key: "obsNone", className: "dss-sub" }, t("sbx.none")),
+            e("div", { key: "rTitle", className: "dss-sub" }, t("sbx.restoredTitle")),
+            restored.length > 0
+              ? e("div", { key: "rList", className: "dss-code", style: { fontSize: 11 } },
+                restored.map((r) => r.dir + "  (" + r.sid + ", " + (fmtLocal(r.at) || r.at) + ")").join("\n"))
+              : e("div", { key: "rNone", className: "dss-sub" }, t("sbx.restoredNone")),
+            g && g.lastError ? e("div", { key: "err", className: "dss-msgErr" }, t("sbx.err") + " · " + g.lastError) : null,
+            g ? e("div", { key: "note", className: "dss-note" }, t("sbx.note").replace("{ms}", String(g.intervalMs || 5000))) : null,
+            e(Tech, { key: "why", t }, e("div", null, t("sbx.why")))
           ]
       );
     }
@@ -1583,6 +1697,7 @@ window.__ModuleLoader__.load({
         e(VaultBlock, { t, refresh, data: vault, onMsg: setMsg }),
         e(AclBlock, { t, refresh, data: acl, onMsg: setMsg }),
         e(EfsBlock, { t, refresh, data: state ? state.efs : null }),
+        e(SandboxTempBlock, { t }),
         e(HygieneBlock, { t }),
         e(OutboundBlock, { t, data: outb, err: outbErr }),
         e(DisclosureBlock, { t, data: disc, err: discErr }),

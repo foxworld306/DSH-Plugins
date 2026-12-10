@@ -9,7 +9,7 @@
  * on Windows; environment-degraded runs report env-skip, not failure).
  * Nothing here touches the real ~/.dsh or real credentials.
  */
-import { mkdtempSync, writeFileSync, mkdirSync, readFileSync, existsSync, rmSync } from "node:fs";
+import { mkdtempSync, writeFileSync, mkdirSync, readFileSync, existsSync, rmSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -24,6 +24,7 @@ import { runHygiene, MIN_MATCH_LEN } from "../lib/hygiene.js";
 import { scanAll, installedNamesFromPatch, itSummary, GATE_VERSION } from "../lib/gate.js";
 import { redactRecord, PLACEHOLDER } from "../lib/redact.js";
 import { OUTBOUND_MODES, MAX_POLICY_LIST, DEFAULT_POLICY, makeExclusionPredicate, normalizePolicy, channelArmed } from "../lib/outbound.js";
+import { isSandboxTempName, sandboxTempRoot, cleanupStaleDirs, relayoutTempRoot, makeSandboxTempGuard, DEFAULT_GUARD_INTERVAL_MS } from "../lib/sandbox-temp.js";
 
 let passed = 0;
 let failed = 0;
@@ -372,6 +373,8 @@ async function main() {
     );
     // redirect the plugin data dir (~/.dsh-security) into the tmp root
     const prevHome = process.env.USERPROFILE;
+    const prevTmp = process.env.TMP;
+    const prevTemp = process.env.TEMP;
     process.env.USERPROFILE = root;
     const makeRes = () => {
       const r = { code: null, body: null };
@@ -384,7 +387,7 @@ async function main() {
     let outboundPredicate = null;
     try {
       const { apply, Config } = await import("../index.js");
-      const config = Config({ dshHome: dsh, scanEnabled: false, scanInterval: "off", autoSetupDelayMs: 600000 });
+      const config = Config({ dshHome: dsh, scanEnabled: false, scanInterval: "off", autoSetupDelayMs: 600000, sandboxTempGuardEnabled: false });
       const routes = {};
       const ctx = {
         get: (k) => (k === "webServer" ? { register: (r) => { routes[r.path] = r.handler; return { close() {} }; } }
@@ -527,6 +530,10 @@ async function main() {
     } finally {
       if (prevHome === undefined) delete process.env.USERPROFILE;
       else process.env.USERPROFILE = prevHome;
+      if (prevTmp === undefined) delete process.env.TMP;
+      else process.env.TMP = prevTmp;
+      if (prevTemp === undefined) delete process.env.TEMP;
+      else process.env.TEMP = prevTemp;
     }
     ok(crashed === null, "no crash" + (crashed ? " — " + (crashed.code || "") + ": " + crashed.message : ""));
     rmSync(root, { recursive: true, force: true });
@@ -543,12 +550,14 @@ async function main() {
       ["version: 1", "refs:", "  ONLY_KEY: sk-only-EEE555FFF666"].join("\n")
     );
     const prevHome = process.env.USERPROFILE;
+    const prevTmp = process.env.TMP;
+    const prevTemp = process.env.TEMP;
     process.env.USERPROFILE = root;
     let crashed = null;
     let state = null;
     try {
       const { apply, Config } = await import("../index.js");
-      const config = Config({ dshHome: dsh, scanEnabled: false, scanInterval: "off", autoSetupDelayMs: 20 });
+      const config = Config({ dshHome: dsh, scanEnabled: false, scanInterval: "off", autoSetupDelayMs: 20, sandboxTempGuardEnabled: false });
       const ctx = {
         get: (k) => (k === "webServer" ? { register: () => ({ close() {} }) } : undefined),
         logger: () => ({ info: () => {}, warn: () => {}, error: () => {} }),
@@ -571,13 +580,247 @@ async function main() {
     } finally {
       if (prevHome === undefined) delete process.env.USERPROFILE;
       else process.env.USERPROFILE = prevHome;
+      if (prevTmp === undefined) delete process.env.TMP;
+      else process.env.TMP = prevTmp;
+      if (prevTemp === undefined) delete process.env.TEMP;
+      else process.env.TEMP = prevTemp;
     }
     ok(crashed === null, "on-start: no crash" + (crashed ? " — " + (crashed.code || "") + ": " + crashed.message : ""));
     ok(!!state && !!state.ranAt, "on-start: state file written without any route call");
     if (state && state.steps) {
       ok(!!state.steps.scan, "on-start: scan step present");
       ok(!!state.steps.efs, "on-start: efs step present");
+      ok(!!state.steps.sandboxTemp, "on-start: sandboxTemp step present");
     }
+    rmSync(root, { recursive: true, force: true });
+  }
+
+  console.log("sandbox-temp lib (P12: name filter, cleanup, relayout)");
+  {
+    eq(isSandboxTempName("dsh-aB3xY9"), true, "name: dsh- + 6 alnum → sandbox temp dir");
+    eq(isSandboxTempName("dsh-aB3xY"), false, "name: 5-char suffix rejected");
+    eq(isSandboxTempName("dsh-aB3xY90"), false, "name: 7-char suffix rejected");
+    eq(isSandboxTempName("dsh-acl-locks"), false, "name: ACL lock dir rejected");
+    eq(isSandboxTempName("dsh-acl-skill-x1"), false, "name: ACL skill dir rejected");
+    eq(isSandboxTempName("not-dsh"), false, "name: no prefix rejected");
+    eq(sandboxTempRoot(join("C:", "dsh-sec")), join("C:", "dsh-sec", "sandbox-temp"), "root: <dataDir>/sandbox-temp");
+
+    const root = mkdtempSync(join(tmpdir(), "dsh-sec-sbx-"));
+    const stale = join(root, "dsh-old111");
+    const fresh = join(root, "dsh-new222");
+    const foreign = join(root, "dsh-acl-locks");
+    const fileish = join(root, "dsh-file333.txt");
+    mkdirSync(stale, { recursive: true });
+    mkdirSync(fresh, { recursive: true });
+    mkdirSync(foreign, { recursive: true });
+    writeFileSync(fileish, "x");
+    const tenDaysAgo = Date.now() - 10 * 24 * 3600 * 1000;
+    utimesSync(stale, tenDaysAgo / 1000, tenDaysAgo / 1000);
+    const cleaned = cleanupStaleDirs(root, { maxAgeDays: 7 });
+    eq(cleaned, 1, "cleanup: only the >7d dsh-XXXXXX dir removed");
+    ok(existsSync(fresh), "cleanup: fresh dsh- dir kept");
+    ok(existsSync(foreign), "cleanup: dsh-acl-locks untouched");
+    ok(existsSync(fileish), "cleanup: non-directory untouched");
+    eq(cleanupStaleDirs(join(root, "missing-sub"), { maxAgeDays: 7 }), 0, "cleanup: missing root → 0, no throw");
+    // relayout on a fake env: idempotent + records previous root
+    const fakeEnv = { TMP: join(root, "prev-temp"), TEMP: join(root, "prev-temp") };
+    const r1 = relayoutTempRoot({ dataDir: root, env: fakeEnv, log: { info: () => {} } });
+    const wantRoot = join(root, "sandbox-temp");
+    eq(r1.relocated, true, "relayout: first call relocates");
+    eq(r1.root, wantRoot, "relayout: root = <dataDir>/sandbox-temp");
+    eq(fakeEnv.TMP, wantRoot, "relayout: TMP repointed");
+    eq(fakeEnv.TEMP, wantRoot, "relayout: TEMP repointed");
+    ok(existsSync(wantRoot), "relayout: root dir created");
+    const r2 = relayoutTempRoot({ dataDir: root, env: fakeEnv, log: { info: () => {} } });
+    eq(r2.relocated, false, "relayout: second call is a no-op (idempotent)");
+    rmSync(root, { recursive: true, force: true });
+  }
+
+  console.log("sandbox-temp guard (P12: baseline + same-name rebuild, fake grant)");
+  {
+    const root = mkdtempSync(join(tmpdir(), "dsh-sec-sbxg-"));
+    const tempRoot = join(root, "sandbox-temp");
+    mkdirSync(tempRoot, { recursive: true });
+    const d1 = join(tempRoot, "dsh-aA1bB2");
+    const d2 = join(tempRoot, "dsh-cC3dD4");
+    mkdirSync(d1, { recursive: true });
+    mkdirSync(d2, { recursive: true });
+    const grants = [];
+    const factory = async (dir) => {
+      const sid = "S-1-4-test-" + dir;
+      grants.push(dir);
+      return { sid, dir, paths: [dir], grant: { paths: [dir] } };
+    };
+    const guard = makeSandboxTempGuard({ root: tempRoot, log: { info: () => {}, warn: () => {} }, intervalMs: 0, grantFactory: factory });
+    // tick 1: baseline only — delete-before-baseline must NOT be "restored"
+    rmSync(d2, { recursive: true, force: true });
+    await guard.tick();
+    ok(!existsSync(d2), "guard: pre-baseline dir is not rebuilt (baseline-only first tick)");
+    eq(guard.state().observed.length, 1, "guard: baseline has 1 dir");
+    // external delete → tick 2 rebuilds same name, replays grant
+    rmSync(d1, { recursive: true, force: true });
+    await guard.tick();
+    ok(existsSync(d1), "guard: deleted dir rebuilt under the SAME name");
+    eq(grants, [d1], "guard: grant factory called exactly once, for the deleted dir");
+    const st = guard.state();
+    eq(st.restored.length, 1, "guard: state records the rebuild");
+    ok(st.restored[0].dir === d1 && typeof st.restored[0].sid === "string" && st.restored[0].sid === "S-1-4-test-" + d1, "guard: restored entry carries dir + deterministic SID");
+    ok(typeof st.lastRestoredAt === "string", "guard: lastRestoredAt recorded");
+    // tick 3: nothing missing → no-op, baseline stable
+    await guard.tick();
+    eq(grants.length, 1, "guard: stable tick rebuilds nothing");
+    eq(guard.state().observed.length, 1, "guard: observed stays 1");
+    // a NEW dir appears → later ticks record it; it is left alone while present
+    const d3 = join(tempRoot, "dsh-eE5fF6");
+    mkdirSync(d3, { recursive: true });
+    await guard.tick();
+    await guard.tick();
+    ok(existsSync(d3), "guard: new external dir survives ticks (deletion is the trigger, not absence from an old list)");
+    // factory failure → rollback + lastError set + next tick retries
+    const froot = join(root, "fail-root");
+    mkdirSync(froot, { recursive: true });
+    const fd = join(froot, "dsh-zZ9yY0");
+    mkdirSync(fd, { recursive: true });
+    let failFactoryCalls = 0;
+    const failGuard = makeSandboxTempGuard({
+      root: froot,
+      log: { info: () => {}, warn: () => {} },
+      intervalMs: 0,
+      grantFactory: async (dir) => {
+        failFactoryCalls++;
+        throw new Error("acl-seam-unavailable");
+      },
+    });
+    await failGuard.tick(); // baseline
+    rmSync(fd, { recursive: true, force: true });
+    await failGuard.tick(); // factory throws → rollback
+    eq(failFactoryCalls, 1, "guard: failing factory invoked once per missing dir");
+    ok(!existsSync(fd), "guard: failed rebuild rolled back (dir absent, not half-built)");
+    ok(typeof failGuard.state().lastError === "string" && failGuard.state().lastError.length > 0, "guard: lastError recorded");
+    await failGuard.tick(); // retry on next tick (still failing, still rolled back)
+    eq(failFactoryCalls, 2, "guard: next tick retries the failed dir");
+    ok(!existsSync(fd), "guard: retry failure also rolled back");
+    rmSync(root, { recursive: true, force: true });
+  }
+
+  console.log("sandbox-temp apply wiring (P12: env move + routes + auto-setup step)");
+  {
+    const root = mkdtempSync(join(tmpdir(), "dsh-sec-sbxA-"));
+    const dsh = join(root, ".dsh");
+    mkdirSync(join(dsh, "profiles", "web"), { recursive: true });
+    writeFileSync(join(dsh, ".credentials.yaml"), "version: 1\nrefs:\n  K1: sk-x-111222333444\n");
+    const prevHome = process.env.USERPROFILE;
+    const prevTmp = process.env.TMP;
+    const prevTemp = process.env.TEMP;
+    process.env.USERPROFILE = root;
+    let crashed = null;
+    try {
+      const { apply, Config } = await import("../index.js");
+      const win = process.platform === "win32";
+      const config = Config({ dshHome: dsh, scanEnabled: false, scanInterval: "off", autoSetupDelayMs: 600000 });
+      const routes = {};
+      const ctx = {
+        get: (k) => (k === "webServer" ? { register: (r) => { routes[r.path] = r.handler; return { close() {} }; } } : undefined),
+        logger: () => ({ info: () => {}, warn: () => {}, error: () => {} }),
+        effect: (fn) => fn(),
+        on: () => {},
+      };
+      apply(ctx, config);
+      const wantRoot = join(root, ".dsh-security", "sandbox-temp");
+      if (win) {
+        eq(process.env.TMP, wantRoot, "apply: process TMP relocated to <dataDir>/sandbox-temp");
+        eq(process.env.TEMP, wantRoot, "apply: process TEMP relocated (same)");
+        ok(existsSync(wantRoot), "apply: relocated root exists");
+        ok(typeof routes["/dsh-sec/sandbox-temp"] === "function", "apply: GET /sandbox-temp route registered");
+        const resS = { code: null, body: null };
+        resS.writeHead = (c) => { resS.code = c; };
+        resS.end = (b) => { resS.body = b; };
+        await routes["/dsh-sec/sandbox-temp"]({ method: "GET", url: "/dsh-sec/sandbox-temp", headers: { host: "127.0.0.1:3080" }, socket: { remoteAddress: "127.0.0.1" } }, resS);
+        eq(resS.code, 200, "GET /sandbox-temp → 200");
+        const sv = JSON.parse(resS.body);
+        eq(sv.enabled, true, "view: enabled");
+        eq(sv.relocated, true, "view: relocated=true");
+        eq(sv.root, wantRoot, "view: root path");
+        ok(sv.guard && Array.isArray(sv.guard.observed) && Array.isArray(sv.guard.restored), "view: guard state shape (observed/restored arrays)");
+        eq(resS.code, 200, "GET /sandbox-temp → 200 (fence passed)");
+        // state route carries the sandbox section
+        const resSt = { code: null, body: null };
+        resSt.writeHead = (c) => { resSt.code = c; };
+        resSt.end = (b) => { resSt.body = b; };
+        await routes["/dsh-sec/state"]({ method: "GET", url: "/dsh-sec/state", headers: { host: "127.0.0.1:3080" }, socket: { remoteAddress: "127.0.0.1" } }, resSt);
+        eq(resSt.code, 200, "GET /state → 200");
+        const stv = JSON.parse(resSt.body);
+        eq(stv.version, "0.13.0", "state: version bumped to 0.13.0");
+        ok(stv.sandbox && stv.sandbox.enabled === true && stv.sandbox.root === wantRoot, "state: sandbox section present with enabled+root");
+        // auto-setup: step 5 present and ok (or env-degraded), no crash
+        const postReq = { method: "POST", url: "/dsh-sec/auto-setup", headers: { host: "127.0.0.1:3080" }, socket: { remoteAddress: "127.0.0.1" } };
+        const resA = { code: null, body: null };
+        resA.writeHead = (c) => { resA.code = c; };
+        resA.end = (b) => { resA.body = b; };
+        await routes["/dsh-sec/auto-setup"](postReq, resA);
+        eq(resA.code, 200, "auto-setup POST → 200");
+        const au = JSON.parse(resA.body);
+        const sb = au.steps.sandboxTemp;
+        ok(!!sb, "auto-setup: sandboxTemp step present");
+        ok(sb.ok === true, "auto-setup: sandboxTemp step ok" + (sb && !sb.ok ? " — code " + sb.code : ""));
+        if (sb.ok === true && !sb.skipped) {
+          eq(sb.root, wantRoot, "auto-setup: step reports the relocated root");
+          ok(typeof sb.observed === "number", "auto-setup: step reports observed count");
+        }
+      } else {
+        eq(process.env.TMP, prevTmp, "apply (non-win): TMP untouched");
+        eq(process.env.TEMP, prevTemp, "apply (non-win): TEMP untouched");
+        const postReq = { method: "POST", url: "/dsh-sec/auto-setup", headers: { host: "127.0.0.1:3080" }, socket: { remoteAddress: "127.0.0.1" } };
+        const resA = { code: null, body: null };
+        resA.writeHead = (c) => { resA.code = c; };
+        resA.end = (b) => { resA.body = b; };
+        await routes["/dsh-sec/auto-setup"](postReq, resA);
+        const au = JSON.parse(resA.body);
+        ok(au.steps.sandboxTemp && au.steps.sandboxTemp.skipped === true && au.steps.sandboxTemp.reason === "non-windows", "auto-setup (non-win): sandboxTemp skipped=non-windows");
+      }
+      // disabled config: no env move, no guard route
+      const root2 = join(root, "disabled-home");
+      process.env.USERPROFILE = root2;
+      const config2 = Config({ dshHome: join(root2, ".dsh"), scanEnabled: false, scanInterval: "off", autoSetupDelayMs: 600000, sandboxTempGuardEnabled: false });
+      const routes2 = {};
+      const ctx2 = {
+        get: (k) => (k === "webServer" ? { register: (r) => { routes2[r.path] = r.handler; return { close() {} }; } } : undefined),
+        logger: () => ({ info: () => {}, warn: () => {}, error: () => {} }),
+        effect: (fn) => fn(),
+        on: () => {},
+      };
+      apply(ctx2, config2);
+      if (win) {
+        eq(process.env.TMP, wantRoot, "apply (disabled): env left as-is (previous value kept)");
+        // the route IS still registered (the client block renders unconditionally
+        // and needs a clean enabled:false rather than a 404 load error)
+        const resC = { code: null, body: null };
+        resC.writeHead = (c) => { resC.code = c; };
+        resC.end = (b) => { resC.body = b; };
+        await routes2["/dsh-sec/sandbox-temp"]({ method: "GET", url: "/dsh-sec/sandbox-temp", headers: { host: "127.0.0.1:3080" }, socket: { remoteAddress: "127.0.0.1" } }, resC);
+        eq(resC.code, 200, "apply (disabled): route still answers 200");
+        const svC = JSON.parse(resC.body);
+        eq(svC.enabled, false, "apply (disabled): view reports enabled=false");
+        eq(svC.guard, null, "apply (disabled): view guard=null");
+        const postReq = { method: "POST", url: "/dsh-sec/auto-setup", headers: { host: "127.0.0.1:3080" }, socket: { remoteAddress: "127.0.0.1" } };
+        const resB = { code: null, body: null };
+        resB.writeHead = (c) => { resB.code = c; };
+        resB.end = (b) => { resB.body = b; };
+        await routes2["/dsh-sec/auto-setup"](postReq, resB);
+        const auB = JSON.parse(resB.body);
+        ok(auB.steps.sandboxTemp && auB.steps.sandboxTemp.skipped === true && auB.steps.sandboxTemp.reason === "disabled", "auto-setup (disabled): step skipped=disabled");
+      }
+    } catch (err) {
+      crashed = err;
+    } finally {
+      if (prevHome === undefined) delete process.env.USERPROFILE;
+      else process.env.USERPROFILE = prevHome;
+      if (prevTmp === undefined) delete process.env.TMP;
+      else process.env.TMP = prevTmp;
+      if (prevTemp === undefined) delete process.env.TEMP;
+      else process.env.TEMP = prevTemp;
+    }
+    ok(crashed === null, "sandbox-temp apply: no crash" + (crashed ? " — " + (crashed.code || "") + ": " + crashed.message : ""));
     rmSync(root, { recursive: true, force: true });
   }
 

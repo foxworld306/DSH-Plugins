@@ -14,6 +14,13 @@
 #                        exact evidence instead of pretending.
 #   - P5  disclosure   : outbound data-flow page (model routes, built-in
 #                        channels, third-party plugin rows, telemetry)
+#   - P12 sandbox-temp : relocate the process TMP/TEMP to
+#                        ~/.dsh-security/sandbox-temp (external temp cleaners
+#                        no longer sweep the sandbox's dsh-* dirs) and rebuild
+#                        + re-ACL a dir an external process deletes, same
+#                        name (Windows only; the provider's cached grant
+#                        stays valid because the temp write SID is a
+#                        deterministic sha256 of the path)
 #
 # No secrets in this file; no outbound endpoints of our own (zero outbound).
 - insert:
@@ -62,3 +69,10 @@
         # dsh_session_log via registerExclusion. Per-value redaction of this
         # channel is unavailable on 0.2.2-rc.5 (no field-level rewrite seam).
         outboundGateEnabled: true
+        # P12 (v0.13.0): sandbox-temp guard — relocate the process TMP/TEMP
+        # to ~/.dsh-security/sandbox-temp (keeps the sandbox's dsh-* dirs
+        # out of the system Temp that external cleaners sweep) and rebuild a
+        # deleted dir with the same name + replayed ACLs. Windows only.
+        sandboxTempGuardEnabled: true
+        # P12: guard poll cadence (ms)
+        sandboxTempGuardIntervalMs: 5000

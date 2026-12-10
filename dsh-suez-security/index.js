@@ -42,6 +42,7 @@ import { runHygiene } from "./lib/hygiene.js";
 import { scanAll, installedNamesFromPatch, itSummary } from "./lib/gate.js";
 import { redactRecord } from "./lib/redact.js";
 import { makeExclusionPredicate, normalizePolicy, DEFAULT_POLICY, channelArmed, OUTBOUND_MODES } from "./lib/outbound.js";
+import { relayoutTempRoot, makeSandboxTempGuard, sandboxTempRoot, DEFAULT_GUARD_INTERVAL_MS } from "./lib/sandbox-temp.js";
 
 export const inject = ["webServer"];
 
@@ -101,6 +102,17 @@ export const Config = z.object({
    * on DSH 0.2.2-rc.5, so per-value redaction of this channel is unavailable).
    */
   outboundGateEnabled: z.boolean().default(true),
+  /**
+   * P12: relocate this process's TMP/TEMP to <dataDir>/sandbox-temp at
+   * plugin load so the sandbox's private temp dirs (dsh-XXXXXX) no longer
+   * live under the system Temp that external cleaners sweep, and watch
+   * that root to rebuild + re-ACL a dir an external process deletes
+   * (same name, same derived SID — the provider's cached grant stays
+   * valid). Windows only; no-op elsewhere.
+   */
+  sandboxTempGuardEnabled: z.boolean().default(true),
+  /** P12: guard poll cadence (ms). */
+  sandboxTempGuardIntervalMs: z.number().min(1000).default(DEFAULT_GUARD_INTERVAL_MS),
 });
 
 export function apply(ctx, config) {
@@ -115,6 +127,23 @@ export function apply(ctx, config) {
   const profileDir = join(dshHome, "profiles", profileName);
   const dataDir = join(homedir(), ".dsh-security");
   mkdirSync(dataDir, { recursive: true });
+
+  // ---------- P12 sandbox-temp relocation (Windows only) -------------------
+  // Must run BEFORE any sandbox command can fire: the provider materializes
+  // its private temp dir from os.tmpdir() on first use, which reads TMP/TEMP
+  // (no boot cache — measured). Relocating to <dataDir>/sandbox-temp moves
+  // the dirs out of the system Temp that external cleaners sweep; the
+  // runner child inherits the modified env, and Win32 GetTempPathW (ACL
+  // lock dir) reads the same variables, so the chain stays consistent.
+  const sandboxTempEnabled = config.sandboxTempGuardEnabled !== false && platform() === "win32";
+  let sandboxTemp = null; // relayout result
+  let sandboxGuard = null;
+  if (sandboxTempEnabled) {
+    sandboxTemp = relayoutTempRoot({ dataDir, log });
+    if (sandboxTemp.relocated) {
+      log.info("dsh-sec: sandbox-temp relocated to " + sandboxTemp.root);
+    }
+  }
 
   const credentialsFile = join(dshHome, ".credentials.yaml");
   // Host install root (best effort): the host resolves this package via a
@@ -319,7 +348,7 @@ export function apply(ctx, config) {
             const efsSt = await efsProbe(false);
             http.sendJson(res, 200, {
               name: "dsh-suez-security",
-              version: "0.12.0",
+              version: "0.13.0",
               platform: platform(),
               dshHome,
               profileName,
@@ -331,6 +360,12 @@ export function apply(ctx, config) {
               efs: { enabled: config.efsEnabled, ...efsSt },
               redact: { enabled: config.redactEnabled },
               outbound: { enabled: config.outboundGateEnabled !== false },
+              sandbox: {
+                enabled: sandboxTempEnabled,
+                relocated: sandboxTemp ? sandboxTemp.relocated : false,
+                root: sandboxTempEnabled ? sandboxTempRoot(dataDir) : null,
+                guard: sandboxGuard ? sandboxGuard.state() : null,
+              },
             });
           } catch (err) {
             http.answerError(err, res, "state");
@@ -338,6 +373,50 @@ export function apply(ctx, config) {
         },
       }),
     "dsh-sec: state route"
+  );
+
+  // ---------- P12: GET {p}/sandbox-temp ------------------------------------
+  // Live view of the sandbox-temp relocation + guard. Read-only.
+  if (sandboxTempEnabled) {
+    sandboxGuard = makeSandboxTempGuard({
+      root: sandboxTempRoot(dataDir),
+      log,
+      intervalMs: Math.max(1000, config.sandboxTempGuardIntervalMs || DEFAULT_GUARD_INTERVAL_MS),
+    });
+    ctx.effect(
+      () => {
+        sandboxGuard.start();
+        return () => sandboxGuard.stop();
+      },
+      "dsh-sec: sandbox-temp guard"
+    );
+  }
+  ctx.effect(
+    () =>
+      server.register({
+        kind: "exact",
+        path: prefix + "/sandbox-temp",
+        handler: async (req, res) => {
+          if (!getOnly(req, res)) return;
+          try {
+            const st = sandboxTempEnabled
+              ? {
+                  enabled: true,
+                  relocated: sandboxTemp ? sandboxTemp.relocated : false,
+                  root: sandboxTempRoot(dataDir),
+                  intervalMs: Math.max(1000, config.sandboxTempGuardIntervalMs || DEFAULT_GUARD_INTERVAL_MS),
+                  guard: sandboxGuard
+                    ? sandboxGuard.state()
+                    : { observed: [], restored: [], lastTickAt: null, lastRestoredAt: null, lastError: null, intervalMs: 0, root: sandboxTempRoot(dataDir) },
+                }
+              : { enabled: false, root: null, guard: null };
+            http.sendJson(res, 200, st);
+          } catch (err) {
+            http.answerError(err, res, "sandbox-temp");
+          }
+        },
+      }),
+    "dsh-sec: sandbox-temp route"
   );
 
   // ---------- P2 outbound redaction (v0.7.0) ---------------------------------
@@ -1008,7 +1087,7 @@ export function apply(ctx, config) {
     }
   };
   const runAutoSetup = async () => {
-    const steps = { scan: null, acl: null, vault: null, efs: null };
+    const steps = { scan: null, acl: null, vault: null, efs: null, sandboxTemp: null };
     // 1) incremental scan (fast, read-only)
     try {
       const r = await scanner.runIncremental();
@@ -1059,6 +1138,23 @@ export function apply(ctx, config) {
         steps.efs = { ok: false, code: (err && err.code) || "efs-failed" };
       }
     }
+    // 5) sandbox-temp relocation + guard baseline (Windows only; the env
+    //    move already happened at apply() — this step confirms the root and
+    //    establishes the guard's first baseline so a delete is detected on
+    //    the NEXT tick, never a restart)
+    if (config.sandboxTempGuardEnabled === false) {
+      steps.sandboxTemp = { ok: true, skipped: true, reason: "disabled" };
+    } else if (platform() !== "win32") {
+      steps.sandboxTemp = { ok: true, skipped: true, reason: "non-windows" };
+    } else {
+      try {
+        const st = relayoutTempRoot({ dataDir, log });
+        if (sandboxGuard) await sandboxGuard.tick();
+        steps.sandboxTemp = { ok: true, root: st.root, observed: sandboxGuard ? sandboxGuard.state().observed.length : 0 };
+      } catch (err) {
+        steps.sandboxTemp = { ok: false, code: (err && err.code) || "sandbox-temp-failed" };
+      }
+    }
     const result = { ranAt: new Date().toISOString(), steps };
     writeFileSync(autoSetupFile, JSON.stringify(result, null, 2), "utf8");
     return result;
@@ -1087,7 +1183,7 @@ export function apply(ctx, config) {
           autoBusy = true;
           try {
             const r = await runAutoSetup();
-            log.info("dsh-sec: auto-setup scan=" + (r.steps.scan && r.steps.scan.ok ? "ok" : "fail") + " acl=" + (r.steps.acl && r.steps.acl.ok ? (r.steps.acl.skipped ? "skip" : "ok") : "fail") + " vault=" + (r.steps.vault && r.steps.vault.ok ? (r.steps.vault.skipped ? "skip" : "ok") : "fail") + " efs=" + (r.steps.efs && r.steps.efs.ok ? (r.steps.efs.skipped ? "skip" : "ok") : "fail"));
+            log.info("dsh-sec: auto-setup scan=" + (r.steps.scan && r.steps.scan.ok ? "ok" : "fail") + " acl=" + (r.steps.acl && r.steps.acl.ok ? (r.steps.acl.skipped ? "skip" : "ok") : "fail") + " vault=" + (r.steps.vault && r.steps.vault.ok ? (r.steps.vault.skipped ? "skip" : "ok") : "fail") + " efs=" + (r.steps.efs && r.steps.efs.ok ? (r.steps.efs.skipped ? "skip" : "ok") : "fail") + " sandboxTemp=" + (r.steps.sandboxTemp && r.steps.sandboxTemp.ok ? (r.steps.sandboxTemp.skipped ? "skip" : "ok") : "fail"));
             http.sendJson(res, 200, r);
           } catch (err) {
             http.answerError(err, res, "auto-setup");
@@ -1181,7 +1277,7 @@ export function apply(ctx, config) {
           void (async () => {
             try {
               const r = await runAutoSetup();
-              log.info("dsh-sec: auto-setup-on-start scan=" + (r.steps.scan && r.steps.scan.ok ? "ok" : "fail") + " acl=" + (r.steps.acl && r.steps.acl.ok ? (r.steps.acl.skipped ? "skip" : "ok") : "fail") + " vault=" + (r.steps.vault && r.steps.vault.ok ? (r.steps.vault.skipped ? "skip" : "ok") : "fail") + " efs=" + (r.steps.efs && r.steps.efs.ok ? (r.steps.efs.skipped ? "skip" : "ok") : "fail"));
+              log.info("dsh-sec: auto-setup-on-start scan=" + (r.steps.scan && r.steps.scan.ok ? "ok" : "fail") + " acl=" + (r.steps.acl && r.steps.acl.ok ? (r.steps.acl.skipped ? "skip" : "ok") : "fail") + " vault=" + (r.steps.vault && r.steps.vault.ok ? (r.steps.vault.skipped ? "skip" : "ok") : "fail") + " efs=" + (r.steps.efs && r.steps.efs.ok ? (r.steps.efs.skipped ? "skip" : "ok") : "fail") + " sandboxTemp=" + (r.steps.sandboxTemp && r.steps.sandboxTemp.ok ? (r.steps.sandboxTemp.skipped ? "skip" : "ok") : "fail"));
             } catch (err) {
               log.warn("dsh-sec: auto-setup-on-start failed code=" + ((err && err.code) || "internal"));
             } finally {
