@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-prompt-shortcuts",
-  "version": "1.5.1",
+  "version": "1.5.2",
   "description": "DSH plugin (local custom build): prompt shortcuts with a settings page, hero-row placement, {{variable}} prompts, per-phase placement, and auto-switching Chinese/English variants.",
   "type": "module",
   "license": "MIT",
@@ -24,7 +24,7 @@
   ],
   "engines": {
     "node": ">=20",
-    "dsh": ">=0.2.1-rc.5 <0.3.0-0"
+    "dsh": "^0.3.0-rc.2"
   },
   "icon": "./icon.svg",
   "meta": {

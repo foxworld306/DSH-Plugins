@@ -1,3 +1,7 @@
+## 1.0.4 — 2026-12-18 · DSH 0.3.0 兼容
+
+- `engines.dsh` 更新为 `^0.3.0-rc.2`，适配 DSH 0.3.0-rc.2 及以上 0.3.x；无功能变更。
+
 ## 1.0.3 — 2026-11-16 · npm 首发
 
 - 发布到 npm：`dsh-suez-office@1.0.3`（latest），GitHub 仓库 https://github.com/foxworld306/DSH-Plugins

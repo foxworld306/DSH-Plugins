@@ -1,6 +1,6 @@
 {
   "name": "dsh-suez-websearch",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Registers the SUEZ intranet SearXNG instance as the built-in web_search provider for DeepSeek Harness: pins the web row to a keyless SearXNG search provider, using a built-in company intranet default; point it elsewhere with the SEARXNG_BASE_URL environment variable or the row's baseUrl setting.",
   "type": "module",
   "main": "index.js",
@@ -38,7 +38,7 @@
   ],
   "engines": {
     "node": ">=20",
-    "dsh": ">=0.2.0-rc.1 <0.3.0-0"
+    "dsh": "^0.3.0-rc.2"
   },
   "license": "MIT",
   "author": "Rio Zhao",

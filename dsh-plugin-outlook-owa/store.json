@@ -5,6 +5,21 @@
   },
   "releases": [
     {
+      "version": "0.7.1",
+      "date": "2026-12-18",
+      "breaking": false,
+      "notes": {
+        "zh": [
+          "兼容 DSH 0.3.0：engines.dsh 更新为 ^0.3.0-rc.2（要求 0.3.0-rc.2 及以上 0.3.x）",
+          "无功能变更"
+        ],
+        "en": [
+          "DSH 0.3.0 compatibility: engines.dsh updated to ^0.3.0-rc.2 (requires 0.3.0-rc.2 or later 0.3.x)",
+          "No functional changes"
+        ]
+      }
+    },
+    {
       "version": "0.7.0",
       "date": "2026-12-08",
       "breaking": false,
