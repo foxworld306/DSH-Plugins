@@ -1,9 +1,32 @@
 {
   "description": {
-    "zh": "工作台本地安全护栏：敏感数据扫描（凭据/会话日志等敏感面，只输出掩码）、凭据文件透明加密（EFS）与上锁（ACL）、DPAPI 凭据保险箱、新装软件安装时门禁、遥测出机脱敏与会话日志出机门禁、出机数据披露页、沙箱临时目录搬家与守护（被清理工具误删后自动按原名字重建并恢复权限）。安装后自动按最佳实践配置，同事无需任何操作。",
-    "en": "Local security guard for the workbench (web): sensitive-data scanner over ~/.dsh (masked output only), transparent credentials-file encryption (EFS) + ACL locking, DPAPI credential vault, install-time gate for new plugins/skills, outbound telemetry redaction and session-log outbound gate, outbound data-flow disclosure page, and sandbox temp-dir relocation + guard (a deleted dir is rebuilt under the same name with its ACLs replayed). Runs the best-practice setup automatically after install; no operator action needed."
+    "zh": "工作台本地安全护栏：敏感数据扫描（凭据/会话日志等敏感面，只输出掩码）、凭据文件透明加密（EFS）与上锁（ACL，按当前登录身份的 SID）、DPAPI 凭据保险箱、新装软件安装时门禁、遥测出机脱敏与会话日志出机门禁、出机数据披露页、沙箱临时目录搬家与守护（被清理工具误删后自动按原名字重建并恢复权限）。安装后自动按最佳实践配置，同事无需任何操作。 0.14.0 起 ACL 用当前进程令牌 SID 授权，一次写入完整权限并回读验证，旧版错授权仅在证据齐全时移除，状态按 Windows 用户和 DSH_HOME 隔离，另附 DSH 启动前的独立恢复脚本。",
+    "en": "Local security guard for the workbench (web): sensitive-data scanner over ~/.dsh (masked output only), transparent credentials-file encryption (EFS) + ACL locking by the current login token SID, DPAPI credential vault, install-time gate for new plugins/skills, outbound telemetry redaction and session-log outbound gate, outbound data-flow disclosure page, and sandbox temp-dir relocation + guard (a deleted dir is rebuilt under the same name with its ACLs replayed). Runs the best-practice setup automatically after install; no operator action needed. Since 0.14.0 the ACL grants the current process token SID, commits the complete DACL in one step with read-back verification, removes old wrongly granted ACEs only with complete evidence, scopes state by Windows user SID + DSH_HOME, and ships a standalone pre-DSH repair script."
   },
   "releases": [
+    {
+      "version": "0.14.0",
+      "date": "2026-12-17",
+      "breaking": false,
+      "notes": {
+        "zh": [
+          "凭据文件上锁改用当前进程令牌里的登录身份 SID（OpenProcessToken + GetTokenInformation TokenUser），域账号和本地账号按真实令牌识别，不再用 USERNAME 短名，旧版把本机管理员组错当属主的事故路径消失",
+          "加固一次写入完整 DACL（不再先断开继承再授权），写前保存原始安全描述符字节备份，写后回读逐项核对并真实打开文件读写验证，全部通过才记为已上锁；任一步失败按原样回滚并记失败原因",
+          "历史错授权修复只删证据齐全的条目（旧版加固状态、显式 Allow FullControl、SID 正是旧短名能解析到的那个、加固前备份没提到它）；证据不全只展示诊断不动文件；旧版文本备份保留作证据但不再声称可恢复",
+          "插件状态按 Windows 用户 SID 与 DSH_HOME 隔离到 ~/.dsh-security/instances/<key>/，旧状态首次使用时复制一份迁移（旧文件保留），多个工作台账号互不串状态",
+          "新增独立恢复工具 scripts/repair-acl.ps1（Windows PowerShell 5.1，可指定 -DshHome 与 node 路径，inspect / repair / restore）和 scripts/repair-acl-cli.js：DSH 因凭据文件不可读起不来时，在启动前手动运行即可修复",
+          "设置页上锁区块显示真实健康检查、登录身份 SID、验证时间与每条权限；错误提示中英文双语；修复后自动运行也按真实 ACL 判断，不再因旧的 tightened=true 跳过"
+        ],
+        "en": [
+          "Credential-file locking now uses the login identity SID from the current process token (OpenProcessToken + GetTokenInformation TokenUser). Domain and local accounts both resolve through the real token; the short USERNAME value is no longer used, closing the incident path where a local Administrators group was treated as the owner",
+          "The complete DACL is committed in one write (no more remove-inheritance-then-grant gap), the raw security descriptor bytes are backed up first, then read back item by item and the file is actually opened read+write to verify it. Only then is the state recorded as locked; any failure rolls back to the previous DACL and records the error code",
+          "Historical wrong-ACE repair removes only fully evidenced entries (old tightened state, explicit Allow FullControl, SID matching what the old short name resolves to, pre-tightening backup not mentioning it). Without that evidence the file is left untouched and diagnosed; old text backups stay as evidence but are no longer claimed as restorable",
+          "Plugin state is scoped per Windows user SID and DSH_HOME under ~/.dsh-security/instances/<key>/; the old single-instance state is copied once on first use (old files kept) so several workbench accounts never share lock state",
+          "New standalone recovery tool scripts/repair-acl.ps1 (Windows PowerShell 5.1; -DshHome and node path accepted; inspect / repair / restore) plus scripts/repair-acl-cli.js. When DSH cannot start because the credentials file is unreadable, run it before launching DSH",
+          "The lock block shows the real health check, login identity SID, verification time and every access entry; error messages are bilingual; the automatic setup also checks the real ACL instead of skipping on an old tightened=true"
+        ]
+      }
+    },
     {
       "version": "0.13.0",
       "date": "2026-12-10",

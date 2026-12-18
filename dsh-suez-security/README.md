@@ -1,13 +1,13 @@
 # dsh-suez-security
 
-DSH（DeepSeek Harness）本地安全护栏插件。对应安全审计 PRD 的 **MVP v1.0 + v1.1（P4、P7b、P2、P1）+ v1.2 沙箱临时目录守护（P12）**（当前 v0.13.0）：
+DSH（DeepSeek Harness）本地安全护栏插件。对应安全审计 PRD 的 **MVP v1.0 + v1.1（P4、P7b、P2、P1）+ v1.2 沙箱临时目录守护（P12）**（当前 v0.14.0；本版重写了凭据文件上锁的身份与加固流程，见下表）：
 
 | 能力 | PRD 条目 | 说明 |
 |---|---|---|
 | 安全体检（敏感数据扫描） | P3 | 定期扫描 `~/.dsh` 五处敏感面（凭据文件 / 会话日志 / boost 回执 / 日志 / 存储缓存），识别 8 类敏感模式，**只输出掩码**（前 3 后 2），命中行可展开 ±3 行上下文 |
 | 凭据文件透明加密（EFS） | P11 | `cipher /e` 把凭据文件本身变成磁盘密文：DSH 与本人**完全无感照常使用**（透明解密）；文件被偷/备份/同步上云后，无本账号（或域恢复证书）解不开。DSH 每次原子改写会短暂还原明文，插件 30s 守护自动重加密 |
 | 本机保险箱（凭据加密副本） | P11 | DPAPI 加密库 `~/.dsh-security\vault.enc` + 一键迁移（先备份、dry-run 先行、fail-closed）；与 EFS 互补：EFS 保文件本体，保险箱把不用的凭据从明文里彻底移除 |
-| 凭据文件上锁（ACL） | P11 | 去掉继承的 SYSTEM/Administrators 完全控制，仅本账号可读；`icacls /save` 快照先行、可逆 |
+| 凭据文件上锁（ACL） | P11 | 用当前进程令牌里的登录身份 SID 授权（域账号、本地账号都按真实令牌走，不再看 USERNAME 短名）。先把继承 ACE 冻结成显式并关闭继承，保留 SYSTEM/Administrators 原有条目，只补登录身份一条完全控制；写前保存原始安全描述符字节备份，一次写入完整 DACL，随后回读逐条核对并真实打开文件读写验证，全部通过才记为已上锁，任何一步失败按原 DACL 回滚。历史版本留下的错授权只在证据齐全时移除（旧加固状态 + 显式 Allow FullControl + SID 正是旧短名解析到的身份 + 加固前备份里没有它），证据不全就停下展示诊断。独立恢复脚本 `scripts/repair-acl.ps1` 可在 DSH 起不来时手动运行 |
 | 哪些数据会离开这台电脑（出机披露） | P5 | 设置页列出：模型 API 路由（含活动标记）、内置出机通道（session-log-deepseek 休眠态说明）、第三方插件、匿名 id（掩码）、本插件自有通道（零出机） |
 | 密钥轮换提醒（凭据卫生） | P4 | 只读交叉比对：当前凭据文件里的每条密钥**是否已残留**在历史会话/日志中；命中的凭据给「复制轮换申请」按钮，一键生成发给密钥提供方的作废申请文本。报告只含打码预览，原始值永不落报告、不出机 |
 | 新装软件门禁（安装时静态扫描） | P7b | 只扫 profile 登记过的插件行 + 技能目录。红色=下载即执行/挖矿/写删凭据文件/改注册表 hosts；黄色=外部端点、eval、大块 base64、技能文档零宽字符与注入话术等可见性信号。企业白名单端点（按 gateCorpDomains 配置匹配，出厂默认已含公司域名）标绿。每项附 sha256 目录指纹；危险项可在重启启用前一键隔离（移入 `~/.dsh-security/quarantine/`，可还原）。「复制给 IT 的审查摘要」生成纯文本报告。静态启发式，不构成恶意定性；插件自身零出机 |
@@ -84,7 +84,9 @@ DSH 读不到它（vault 尚未接入宿主的凭据解析）。设置页会如�
 
 - `~/.dsh-security\vault.enc` — 加密凭据库（`# dsh-sec v1` + base64(DPAPI(yaml))）
 - `~/.dsh-security\scan-results.json` / `scan-state.json` — 扫描结果与增量指纹
-- `~/.dsh-security\acl-backup.txt` / `acl-state.json` — ACL 快照与状态（可逆恢复）
+- `~/.dsh-security\instances\<key>\` — v0.14.0 起本插件的状态目录，`<key>` 是当前 Windows 用户 SID 与 DSH_HOME 的哈希。多个工作台账号或不同 DSH_HOME 各用一份，互不串状态。旧单实例目录里的状态文件首次使用时会复制一份过来，旧文件保留不动
+- `~/.dsh-security\instances\<key>\acl-state.json` — ACL 状态（登录身份 SID、验证时间、移除过的错 ACE 记录）
+- `~/.dsh-security\instances\<key>\acl-repair-<时间>-<随机>.json` — 加固前的原始安全描述符字节备份（`format: dsh-sec-acl-sd-v1`，含 DACL 原始字节与保护位），设置页的一键 restore 从这里恢复。旧版的 `acl-backup.txt` 是 icacls 文本，只留作历史证据，不再声称可以恢复
 - `~/.dsh-security\auto-setup.json` — 一键安全设置的结果记录（页面"已为你完成"的来源）
 - `~/.dsh-security\sandbox-temp\` — P12：沙箱私有临时目录的新家（进程 TMP/TEMP 指向此处；超 7 天的 `dsh-*` 残留启动时自动清理）
 - `~/.dsh-security\outbound-policy.json` — P1 出机门禁策略（默认全部拦截）
@@ -94,7 +96,7 @@ DSH 读不到它（vault 尚未接入宿主的凭据解析）。设置页会如�
 ## 测试
 
 ```powershell
-node test/index.test.js   # 306 项：scan/scanner/vault(模拟DPAPI)/disclosure/acl/fence/efs/hygiene/gate/redact/outbound/auto-setup/auto-setup-on-start/sandbox-temp-lib/sandbox-temp-guard/sandbox-temp-apply-wiring
+node test/index.test.js   # 345 项（含 acl-0.14-helpers / instance-scoping）：scan/scanner/vault(模拟DPAPI)/disclosure/acl/fence/efs/hygiene/gate/redact/outbound/auto-setup/auto-setup-on-start/sandbox-temp-lib/sandbox-temp-guard/sandbox-temp-apply-wiring
 node test-dpapi.cjs       # Windows：真实 DPAPI 往返自检（合成探针值，不用真凭据）
 ```
 
@@ -105,7 +107,8 @@ node test-dpapi.cjs       # Windows：真实 DPAPI 往返自检（合成探针�
   永不记录命中的原始值。
 - 掩码纪律：任何输出（UI、API、日志、扫描结果文件）中的敏感值一律
   前 3 字符 + `…` + 后 2 字符；短于 8 字符的值整体显示为 `••`。
-- ACL 收紧是**可逆**的：`icacls /save` 快照先行，设置页提供一键 restore。
+- ACL 收紧是**可逆**的：加固前会把原始安全描述符字节存成 `acl-repair-*.json`，设置页提供一键 restore；从旧版文本备份迁移来的状态不能自动恢复（会明确报 `acl-legacy-backup-unrestorable`）。
+- DSH 因为凭据文件权限不正确而起不来时，可以在启动前用 Windows PowerShell 5.1 运行：`powershell -NoProfile -File scripts\repair-acl.ps1 -Action inspect`（只看不改），确认后把 `-Action inspect` 换成 `-Action repair`；`-Action restore` 回到加固前的 DACL。可用 `-DshHome` 指定 DSH 目录，用 `-NodeExe` 指定 node 可执行文件。
 
 ## License
 

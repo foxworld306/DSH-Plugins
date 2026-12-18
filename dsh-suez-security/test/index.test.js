@@ -17,7 +17,8 @@ import { mask, scanText, contextLines } from "../lib/scan.js";
 import { makeScanner } from "../lib/scanner.js";
 import { makeVault, VAULT_MAGIC } from "../lib/vault.js";
 import { makeDisclosure } from "../lib/disclosure.js";
-import { makeAclManager } from "../lib/acl.js";
+import { makeAclManager, maskIsFull, maskLabel, aclProblems, freezeInheritedAces, buildTargetAcl, findLegacyWrongAces, SID_SYSTEM, SID_ADMINS } from "../lib/acl.js";
+import { FILE_ALL_ACCESS, INHERITED_ACE, parseAcl, buildAcl, makeAllowAce, sidStringToBuffer } from "../lib/acl-win32.js";
 import { isTrustedApiRequest } from "../lib/fence.js";
 import { parseCipherC, efsState } from "../lib/efs.js";
 import { runHygiene, MIN_MATCH_LEN } from "../lib/hygiene.js";
@@ -25,6 +26,15 @@ import { scanAll, installedNamesFromPatch, itSummary, GATE_VERSION } from "../li
 import { redactRecord, PLACEHOLDER } from "../lib/redact.js";
 import { OUTBOUND_MODES, MAX_POLICY_LIST, DEFAULT_POLICY, makeExclusionPredicate, normalizePolicy, channelArmed } from "../lib/outbound.js";
 import { isSandboxTempName, sandboxTempRoot, cleanupStaleDirs, relayoutTempRoot, makeSandboxTempGuard, DEFAULT_GUARD_INTERVAL_MS } from "../lib/sandbox-temp.js";
+import { resolveDataDir, instanceKey, migrateLegacyDataDir } from "../lib/instance.js";
+import { currentUserSid } from "../lib/acl-win32.js";
+
+/** v0.14.0: the plugin data dir is per Windows login SID + DSH_HOME. */
+function dataDirFor(root, dsh) {
+  let sid = null;
+  if (process.platform === "win32") { try { sid = currentUserSid(); } catch { sid = null; } }
+  return resolveDataDir({ home: root, dshHome: dsh, sid, windows: process.platform === "win32" }).dataDir;
+}
 
 let passed = 0;
 let failed = 0;
@@ -398,6 +408,7 @@ async function main() {
         on: (name, listener) => { ctxListeners[name] = listener; },
       };
       apply(ctx, config);
+      const dd = dataDirFor(root, dsh);
       // P2: the redaction listener must be registered on the host waterfall
       // and must actually redact when dispatched with a record + next().
       const wl = ctxListeners["session-telemetry/record"];
@@ -419,11 +430,11 @@ async function main() {
       // accept tightened | skipped | env-degraded-EPERM, nothing else.
       const aclStep = out.steps.acl;
       ok(
-        aclStep && (aclStep.ok === true || aclStep.code === "EPERM"),
-        "acl step ok (tightened, skipped, or env-degraded EPERM)" + (aclStep && !aclStep.ok && aclStep.code !== "EPERM" ? " — got code " + aclStep.code : "")
+        aclStep && (aclStep.ok === true || aclStep.code === "EPERM" || aclStep.code === "acl-access-denied"),
+        "acl step ok (tightened, skipped, or env-degraded)" + (aclStep && !aclStep.ok && aclStep.code !== "EPERM" ? " — got code " + aclStep.code : "")
       );
       if (out.steps.acl && out.steps.acl.ok && !out.steps.acl.skipped) {
-        const st = JSON.parse(readFileSync(join(root, ".dsh-security", "acl-state.json"), "utf8"));
+        const st = JSON.parse(readFileSync(join(dd, "acl-state.json"), "utf8"));
         eq(st.tightened, true, "acl state file says tightened");
       }
       const live = readFileSync(join(dsh, ".credentials.yaml"), "utf8");
@@ -431,8 +442,8 @@ async function main() {
       if (out.steps.vault && out.steps.vault.ok) {
         eq(out.steps.vault.migrated, 1, "only the idle ref vaulted");
         eq(out.steps.vault.skippedActive, ["ACTIVE_KEY"], "active ref skipped + reported");
-        ok(existsSync(join(root, ".dsh-security", "vault.enc")), "vault.enc written");
-        const rawVault = readFileSync(join(root, ".dsh-security", "vault.enc"), "utf8");
+        ok(existsSync(join(dd, "vault.enc")), "vault.enc written");
+        const rawVault = readFileSync(join(dd, "vault.enc"), "utf8");
         ok(!rawVault.includes("sk-idle-CCC333DDD444"), "vault content not plaintext (DPAPI)");
       } else {
         const code = out.steps.vault ? out.steps.vault.code : "no-vault-step";
@@ -567,7 +578,7 @@ async function main() {
       apply(ctx, config);
       // poll up to 8s for the on-start run to persist its state file
       const deadline = Date.now() + 8000;
-      const stateFile = join(root, ".dsh-security", "auto-setup.json");
+      const stateFile = join(dataDirFor(root, dsh), "auto-setup.json");
       while (Date.now() < deadline) {
         if (existsSync(stateFile)) {
           try { state = JSON.parse(readFileSync(stateFile, "utf8")); } catch { state = null; }
@@ -726,7 +737,7 @@ async function main() {
         on: () => {},
       };
       apply(ctx, config);
-      const wantRoot = join(root, ".dsh-security", "sandbox-temp");
+      const wantRoot = join(dataDirFor(root, dsh), "sandbox-temp");
       if (win) {
         eq(process.env.TMP, wantRoot, "apply: process TMP relocated to <dataDir>/sandbox-temp");
         eq(process.env.TEMP, wantRoot, "apply: process TEMP relocated (same)");
@@ -750,7 +761,7 @@ async function main() {
         await routes["/dsh-sec/state"]({ method: "GET", url: "/dsh-sec/state", headers: { host: "127.0.0.1:3080" }, socket: { remoteAddress: "127.0.0.1" } }, resSt);
         eq(resSt.code, 200, "GET /state → 200");
         const stv = JSON.parse(resSt.body);
-        eq(stv.version, "0.13.0", "state: version bumped to 0.13.0");
+        eq(stv.version, "0.14.0", "state: version bumped to 0.14.0");
         ok(stv.sandbox && stv.sandbox.enabled === true && stv.sandbox.root === wantRoot, "state: sandbox section present with enabled+root");
         // auto-setup: step 5 present and ok (or env-degraded), no crash
         const postReq = { method: "POST", url: "/dsh-sec/auto-setup", headers: { host: "127.0.0.1:3080" }, socket: { remoteAddress: "127.0.0.1" } };
@@ -1086,6 +1097,114 @@ async function main() {
     eq(channelArmed({ name: "x", baseURL: "https://api.deepseek.com" }), true, "channelArmed: deepseek.com base → true");
     eq(OUTBOUND_MODES, ["observe", "block-all", "block-sessions"], "OUTBOUND_MODES order fixed");
     ok(DEFAULT_POLICY.mode === "block-all" && DEFAULT_POLICY.blocked.length === 0, "DEFAULT_POLICY block-all/empty");
+  }
+
+  console.log("acl 0.14.0 pure helpers (SID-based DACL building)");
+  {
+    // Synthetic SIDs: S-1-5-21-<n>
+    // SID layout: revision 1, 5 subauthorities, NT authority 5: 21,21,111,222,<n>
+    const sidBytes = (n) => {
+      const b = Buffer.alloc(8 + 5 * 4);
+      b[0] = 1; b[1] = 5; b[7] = 5;
+      b.writeUInt32LE(21, 8); b.writeUInt32LE(21, 12); b.writeUInt32LE(111, 16); b.writeUInt32LE(222, 20); b.writeUInt32LE(n, 24);
+      return b;
+    };
+    const selfSid = "S-1-5-21-21-111-222-1001";
+    const otherSid = "S-1-5-21-21-111-222-1003";
+    const ace = (sidBytes_, mask, flags) => { const b = makeAllowAce(sidBytes_, mask); b[1] = flags; return b; };
+    eq(maskIsFull(FILE_ALL_ACCESS), true, "maskIsFull: FILE_ALL_ACCESS is full control");
+    eq(maskIsFull(0x120089), false, "maskIsFull: read+write mask is not full control");
+    eq(maskLabel(FILE_ALL_ACCESS), "FullControl", "maskLabel: full control");
+
+    // health check: inherited + unprotected
+    const inheritedRaw = buildAcl([ace(sidBytes(1001), FILE_ALL_ACCESS, INHERITED_ACE), ace(sidBytes(1003), FILE_ALL_ACCESS, INHERITED_ACE)]);
+    const parsedI = parseAcl(inheritedRaw);
+    eq(parsedI.count, 2, "parseAcl: two ACEs");
+    const probs0 = aclProblems({ ownerSid: selfSid, protected: false, daclRaw: inheritedRaw }, selfSid);
+    ok(probs0.includes("acl-inheritance-active"), "aclProblems: inheritance active flagged");
+    ok(probs0.includes("acl-inherited-ace-present"), "aclProblems: inherited ACE flagged");
+    ok(probs0.includes("acl-self-not-full"), "aclProblems: inherited self FullControl still needs freezing");
+    const frozen = freezeInheritedAces(parsedI);
+    eq(frozen.inheritedConverted, 2, "freezeInheritedAces: both inherited ACEs converted");
+    ok(frozen.aceBuffers.every((b) => (b[1] & INHERITED_ACE) === 0), "freezeInheritedAces: inherited flag cleared");
+
+    // healthy protected explicit ACL passes
+    const healthyRaw = buildAcl([ace(sidBytes(1001), FILE_ALL_ACCESS, 0), ace(sidBytes(1003), FILE_ALL_ACCESS, 0)]);
+    eq(aclProblems({ ownerSid: selfSid, protected: true, daclRaw: healthyRaw }, selfSid).length, 0, "aclProblems: protected explicit self+other is healthy");
+    ok(aclProblems({ ownerSid: otherSid, protected: true, daclRaw: healthyRaw }, selfSid).includes("acl-owner-mismatch"), "aclProblems: owner mismatch flagged");
+    const noSelf = buildAcl([ace(sidBytes(1003), FILE_ALL_ACCESS, 0)]);
+    ok(aclProblems({ ownerSid: selfSid, protected: true, daclRaw: noSelf }, selfSid).includes("acl-self-not-full"), "aclProblems: self missing flagged");
+
+    // target builder: freezes inherited, adds missing self, does not duplicate an existing self
+    const built = buildTargetAcl(parseAcl(noSelf), { selfSid, wrongSids: [] });
+    eq(built.addedSelf, true, "buildTargetAcl: adds missing self FullControl");
+    eq(built.inheritedConverted, 0, "buildTargetAcl: no inherited ACEs to convert");
+    const after = parseAcl(built.aclRaw);
+    eq(after.count, 2, "buildTargetAcl: existing ACE kept + self appended");
+    ok(after.aces.some((a) => a.sid === selfSid && maskIsFull(a.mask)), "buildTargetAcl: self ace present");
+    const built2 = buildTargetAcl(parseAcl(healthyRaw), { selfSid, wrongSids: [] });
+    eq(built2.addedSelf, false, "buildTargetAcl: healthy ACL adds nothing");
+    eq(parseAcl(built2.aclRaw).count, 2, "buildTargetAcl: no duplicate self ACE");
+    // removing only a proven-wrong SID, keeping others
+    const built3 = buildTargetAcl(parseAcl(inheritedRaw), { selfSid, wrongSids: [otherSid] });
+    eq(built3.removedWrong, 0, "buildTargetAcl: inherited ACE is not removed as wrong");
+    // with explicit wrong ACE
+    const withWrong = buildAcl([ace(sidBytes(1001), FILE_ALL_ACCESS, 0), ace(sidBytes(1003), FILE_ALL_ACCESS, 0)]);
+    const built4 = buildTargetAcl(parseAcl(withWrong), { selfSid, wrongSids: [otherSid] });
+    eq(built4.removedWrong, 1, "buildTargetAcl: proven-wrong explicit ACE removed");
+    eq(parseAcl(built4.aclRaw).count, 1, "buildTargetAcl: other ACEs kept");
+
+    // legacy evidence (Windows resolves account names; skip name-based assertions elsewhere)
+    if (process.platform === "win32") {
+      const legacyState = { tightened: true, schema: 0, owner: "Administrators" };
+      const aces = parseAcl(buildAcl([ace(sidBytes(1003), FILE_ALL_ACCESS, 0)])).aces;
+      const ev1 = findLegacyWrongAces({ stateObj: legacyState, aces, selfSid, legacyBackupText: "NT AUTHORITY\\SYSTEM:(I)(F)" });
+      ok(ev1.legacy === true && ev1.wrong.length === 0, "legacy evidence: non-matching candidate stays (only Administrators' SID is candidate)");
+      const adminSid = "S-1-5-32-544";
+      const adminAces = parseAcl(buildAcl([ace(Buffer.from(sidStringToBuffer(adminSid)), FILE_ALL_ACCESS, 0)])).aces;
+      const ev2 = findLegacyWrongAces({ stateObj: legacyState, aces: adminAces, selfSid, legacyBackupText: "NT AUTHORITY\\SYSTEM:(I)(F)" });
+      ok(ev2.wrong.length === 1 && ev2.wrong[0].sid === adminSid, "legacy evidence: proven wrong ACE detected");
+      const ev3 = findLegacyWrongAces({ stateObj: legacyState, aces: adminAces, selfSid, legacyBackupText: "BUILTIN\\Administrators:(I)(F)" });
+      ok(ev3.wrong.length === 0 && ev3.reasons.includes("acl-history-backup-mentions-account"), "legacy evidence: backup mentioning the account blocks removal");
+      const ev4 = findLegacyWrongAces({ stateObj: legacyState, aces: adminAces, selfSid, legacyBackupText: null });
+      ok(ev4.wrong.length === 0 && ev4.reasons.includes("acl-history-backup-missing"), "legacy evidence: missing backup blocks removal");
+      const ev5 = findLegacyWrongAces({ stateObj: { tightened: true, schema: 2, owner: "Administrators" }, aces: adminAces, selfSid, legacyBackupText: "x" });
+      ok(ev5.legacy === false && ev5.wrong.length === 0, "legacy evidence: schema 2 state is not legacy");
+    }
+  }
+
+  console.log("instance scoping (v0.14.0 SID + DSH_HOME)");
+  {
+    const kA = instanceKey("S-1-5-21-1", "C:\\A\\.dsh");
+    const kB = instanceKey("S-1-5-21-1", "c:\\a\\.DSH\\");
+    eq(kA, kB, "instanceKey: path case and trailing slash normalised");
+    ok(/^[0-9a-f]{24}$/.test(kA), "instanceKey: 24 hex chars");
+    ok(instanceKey("S-1-5-21-2", "C:\\A\\.dsh") !== kA, "instanceKey: different SID → different key");
+    ok(instanceKey("S-1-5-21-1", "C:\\B\\.dsh") !== kA, "instanceKey: different DSH_HOME → different key");
+    const rWin = resolveDataDir({ home: "C:\\H", dshHome: "C:\\H\\.dsh", sid: "S-1-5-21-1", windows: true });
+    ok(rWin.scoped === true && rWin.dataDir.includes("instances"), "resolveDataDir win: scoped under instances/");
+    eq(rWin.dataDir, join("C:\\H", ".dsh-security", "instances", instanceKey("S-1-5-21-1", "C:\\H\\.dsh")), "resolveDataDir win: dataDir layout");
+    const rNix = resolveDataDir({ home: "/home/u", dshHome: "/home/u/.dsh", sid: null, windows: false });
+    eq(rNix.dataDir, join("/home/u", ".dsh-security"), "resolveDataDir non-win: historical single dir");
+    // legacy migration
+    const root = mkdtempSync(join(tmpdir(), "dsh-sec-inst-"));
+    const base = join(root, "base");
+    const dd = join(root, "scoped");
+    mkdirSync(base, { recursive: true });
+    writeFileSync(join(base, "acl-state.json"), JSON.stringify({ tightened: true }));
+    writeFileSync(join(base, "vault.enc"), "v1:xxx");
+    mkdirSync(join(base, "sandbox-temp", "dsh-AbC123"), { recursive: true });
+    writeFileSync(join(base, "sandbox-temp", "dsh-AbC123", "x.txt"), "x");
+    const r1 = migrateLegacyDataDir({ baseDataDir: base, dataDir: dd });
+    ok(r1.copied.includes("acl-state.json") && r1.copied.includes("vault.enc"), "migrate: legacy state files copied");
+    ok(!existsSync(join(dd, "sandbox-temp")), "migrate: sandbox-temp NOT copied");
+    ok(existsSync(join(dd, ".legacy-migrated.json")), "migrate: marker written");
+    ok(existsSync(join(base, "acl-state.json")), "migrate: legacy file kept (safety copy)");
+    writeFileSync(join(base, "acl-state.json"), JSON.stringify({ tightened: false }));
+    const r2 = migrateLegacyDataDir({ baseDataDir: base, dataDir: dd });
+    eq(r2.copied.length, 0, "migrate: second call idempotent");
+    eq(JSON.parse(readFileSync(join(dd, "acl-state.json"), "utf8")).tightened, true, "migrate: existing destination not overwritten");
+    rmSync(root, { recursive: true, force: true });
   }
 
   console.log("");

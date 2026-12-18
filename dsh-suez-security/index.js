@@ -43,6 +43,8 @@ import { scanAll, installedNamesFromPatch, itSummary } from "./lib/gate.js";
 import { redactRecord } from "./lib/redact.js";
 import { makeExclusionPredicate, normalizePolicy, DEFAULT_POLICY, channelArmed, OUTBOUND_MODES } from "./lib/outbound.js";
 import { relayoutTempRoot, makeSandboxTempGuard, sandboxTempRoot, DEFAULT_GUARD_INTERVAL_MS } from "./lib/sandbox-temp.js";
+import { resolveDataDir, migrateLegacyDataDir } from "./lib/instance.js";
+import { currentUserSid } from "./lib/acl-win32.js";
 
 export const inject = ["webServer"];
 
@@ -125,8 +127,21 @@ export function apply(ctx, config) {
   const dshHome = config.dshHome || process.env.DSH_HOME || join(homedir(), ".dsh");
   const profileName = config.profileName || process.env.DSH_PROFILE || "web";
   const profileDir = join(dshHome, "profiles", profileName);
-  const dataDir = join(homedir(), ".dsh-security");
+  // v0.14.0: all plugin state is per (Windows user SID, DSH_HOME) so that two
+  // DSH_HOME trees never share acl/tightened state, vault or backups. The old
+  // single ~/.dsh-security directory is copied (not moved) into the new place
+  // on first use; the old files stay as a safety copy.
+  let identitySid = null;
+  if (platform() === "win32") {
+    try { identitySid = currentUserSid(); } catch { identitySid = null; }
+  }
+  const dataRoots = resolveDataDir({ home: homedir(), dshHome, sid: identitySid, windows: platform() === "win32" });
+  const dataDir = dataRoots.dataDir;
   mkdirSync(dataDir, { recursive: true });
+  if (dataRoots.scoped) {
+    try { migrateLegacyDataDir({ baseDataDir: dataRoots.baseDataDir, dataDir, log }); }
+    catch (err) { log.warn("dsh-sec: legacy data migration incomplete code=" + ((err && err.code) || "internal")); }
+  }
 
   // ---------- P12 sandbox-temp relocation (Windows only) -------------------
   // Must run BEFORE any sandbox command can fire: the provider materializes
@@ -348,7 +363,7 @@ export function apply(ctx, config) {
             const efsSt = await efsProbe(false);
             http.sendJson(res, 200, {
               name: "dsh-suez-security",
-              version: "0.13.0",
+              version: "0.14.0",
               platform: platform(),
               dshHome,
               profileName,
@@ -810,12 +825,10 @@ export function apply(ctx, config) {
           try {
             const st = acl.state();
             let current = null;
-            try {
-              current = (await acl.dump()).trim();
-            } catch {
-              current = null;
-            }
-            http.sendJson(res, 200, { ...st, currentAcl: current });
+            try { current = (await acl.dump()).trim(); } catch { current = null; }
+            let inspect = null;
+            try { inspect = await acl.inspect(); } catch { inspect = null; }
+            http.sendJson(res, 200, { ...st, currentAcl: current, inspect });
           } catch (err) {
             http.answerError(err, res, "acl-state");
           }
@@ -834,10 +847,12 @@ export function apply(ctx, config) {
           if (!postOnly(req, res)) return;
           try {
             const r = await acl.tighten();
-            log.info("dsh-sec: acl tightened owner=" + (process.env.USERNAME || "?"));
-            http.sendJson(res, 200, { ok: true, before: r.before.trim(), after: r.after.trim() });
+            const st = acl.state();
+            log.info("dsh-sec: acl " + (r.already ? "verified" : "tightened") + " sid=" + (r.sid || st.sid || "?") + (r.removedWrong ? " removedWrong=" + r.removedWrong : ""));
+            http.sendJson(res, 200, { ok: true, already: r.already === true, before: r.before.trim(), after: r.after.trim(), sid: r.sid || st.sid || null, removedWrong: r.removedWrong || 0, inheritedConverted: r.inheritedConverted || 0, addedSelf: r.addedSelf === true });
           } catch (err) {
-            http.answerError(err, res, "acl-tighten");
+            if (err && err.reasons) http.sendJson(res, 503, { error: err.code, reasons: err.reasons, problems: err.problems || [] });
+            else http.answerError(err, res, "acl-tighten");
           }
         },
       }),
@@ -854,7 +869,7 @@ export function apply(ctx, config) {
           if (!postOnly(req, res)) return;
           try {
             const r = await acl.restore();
-            log.info("dsh-sec: acl restored");
+            log.info("dsh-sec: acl restored sid=" + ((acl.state() && acl.state().sid) || "?"));
             http.sendJson(res, 200, { ok: true, after: r.after.trim() });
           } catch (err) {
             http.answerError(err, res, "acl-restore");
@@ -1095,17 +1110,27 @@ export function apply(ctx, config) {
     } catch (err) {
       steps.scan = { ok: false, code: (err && err.code) || "scan-failed" };
     }
-    // 2) ACL tighten (Windows only, reversible via icacls backup, non-fatal)
+    // 2) ACL tighten (Windows only, reversible backup, non-fatal)
+    //    v0.14.0: always check the REAL ACL. A stale tightened=true from the
+    //    old version must not skip the check (the file may have been rewritten
+    //    by the host, or carry an old wrongly granted ACE).
     if (platform() !== "win32" || !existsSync(credentialsFile)) {
       steps.acl = { ok: true, skipped: true, reason: platform() !== "win32" ? "non-windows" : "no-credentials-file" };
-    } else if (acl.state().tightened) {
-      steps.acl = { ok: true, skipped: true, owner: acl.state().owner };
     } else {
       try {
-        await acl.tighten();
-        steps.acl = { ok: true, owner: process.env.USERNAME || "unknown" };
+        const ins = await acl.inspect();
+        if (ins.ok && ins.healthy && !(ins.legacy && ins.legacy.wrong.length)) {
+          await acl.tighten(); // state-only upgrade, no write when healthy
+          const st = acl.state();
+          steps.acl = { ok: true, skipped: ins.state && ins.state.tightened === true, owner: st.owner || null, sid: st.sid || ins.sid || null };
+        } else {
+          const r = await acl.tighten();
+          const st = acl.state();
+          steps.acl = { ok: true, owner: st.owner || null, sid: r.sid || st.sid || null, removedWrong: r.removedWrong || 0 };
+        }
       } catch (err) {
         steps.acl = { ok: false, code: (err && err.code) || "acl-failed" };
+        if (err && err.reasons) steps.acl.reasons = err.reasons;
       }
     }
     // 3) vault dry-run for non-active refs (live file untouched)

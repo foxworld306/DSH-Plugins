@@ -180,7 +180,7 @@ export function makeDisclosure(deps) {
       pluginOwned: [
         { id: "scanner", controlledBy: "plugin", summary: "本地敏感数据扫描（P3）：只读本地文件，无出机行为。" },
         { id: "vault", controlledBy: "plugin", summary: "DPAPI 凭据库（P11）：仅本机 PowerShell 子进程，无出机行为。" },
-        { id: "acl", controlledBy: "plugin", summary: "ACL 收紧（P11a）：本机 icacls，无出机行为。" },
+        { id: "acl", controlledBy: "plugin", summary: "ACL 收紧（P11a）：本机 Win32 安全描述符，无出机行为。" },
       ],
     };
   }

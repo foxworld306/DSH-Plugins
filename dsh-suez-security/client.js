@@ -215,6 +215,25 @@ window.__ModuleLoader__.load({
       "acl.confirmTighten": "确认上锁？上锁前会自动备份当前设置，之后可随时「恢复默认」。继续？",
       "acl.tech": "查看谁可以读取（技术细节）",
       "acl.msgOk": "已{what}，设置已生效。",
+      "acl.badTitle": "凭据文件权限需要处理",
+      "acl.healthy": "只允许你本人的登录身份完全访问，继承已断开。",
+      "acl.need": "当前权限不符合上面的状态",
+      "acl.currentTitle": "现在谁能读取",
+      "acl.sid": "登录身份 SID",
+      "acl.verified": "验证时间",
+      "acl.entries": "权限条目",
+      "acl.stateOn": "已上锁",
+      "acl.stateOff": "未上锁",
+      "acl.problem.acl-owner-mismatch": "文件属主不是你本人的登录身份",
+      "acl.problem.acl-inheritance-active": "继承没有断开，父目录的权限会传进来",
+      "acl.problem.acl-no-dacl": "读不到权限列表",
+      "acl.problem.acl-inherited-ace-present": "还留着继承来的权限条目",
+      "acl.problem.acl-self-not-full": "你自己的登录身份没有完全控制权限",
+      "acl.problem.acl-wrong-ace-still-present": "旧版错给的权限还在",
+      "acl.why.acl-history-uncertain": "发现像旧版错给的权限，但旧备份不能证明它不是原来的合法权限。为了安全没有动它。",
+      "acl.why.other": "权限修复没有完成，文件保持原样。请查看下方权限条目。",
+      "acl.repairHint": "新版上锁会读取你当前登录身份的 SID，一次写入完整权限并回读验证。旧版错给的权限只在证据齐全时移除。",
+      "acl.legacyRefused": "旧版的备份只是文本记录，不能用来还原权限，已保留作证据。",
 
       "efs.title": "凭据文件透明加密",
       "efs.hint": "把凭据文件本身变成密文：文件在磁盘上存的是加密内容，工作台和你本人照常读取（完全无感，不影响任何功能）；但文件被偷走、备份或同步到云盘后，没有你的 Windows 账号就解不开。",
@@ -485,6 +504,25 @@ window.__ModuleLoader__.load({
       "acl.confirmTighten": "Confirm lock? The current setting is backed up first and can be restored with “Restore default”. Continue?",
       "acl.tech": "who can read it (technical detail)",
       "acl.msgOk": "Done — the {what} is now in effect.",
+      "acl.badTitle": "Credentials file permissions need attention",
+      "acl.healthy": "Only your own login identity can access it fully; inheritance is off.",
+      "acl.need": "the current permissions do not match that state",
+      "acl.currentTitle": "Who can read it now",
+      "acl.sid": "login identity SID",
+      "acl.verified": "verified at",
+      "acl.entries": "access entries",
+      "acl.stateOn": "locked",
+      "acl.stateOff": "not locked",
+      "acl.problem.acl-owner-mismatch": "the file owner is not your own login identity",
+      "acl.problem.acl-inheritance-active": "inheritance is still on; permissions from the parent folder flow in",
+      "acl.problem.acl-no-dacl": "the permission list cannot be read",
+      "acl.problem.acl-inherited-ace-present": "inherited permission entries are still present",
+      "acl.problem.acl-self-not-full": "your own login identity lacks full control",
+      "acl.problem.acl-wrong-ace-still-present": "a permission granted to the wrong identity by the old version is still present",
+      "acl.why.acl-history-uncertain": "An entry looks like the old wrongly granted permission, but the old backup cannot prove it was not a legitimate original permission. It was left untouched for safety.",
+      "acl.why.other": "The permission fix did not finish; the file was left as it was. See the access entries below.",
+      "acl.repairHint": "The new lock reads the SID of your current login token, writes the complete permissions in one step and verifies them by reading them back. Old wrongly granted entries are removed only with complete evidence.",
+      "acl.legacyRefused": "The old backup is a text record only and cannot restore permissions. It is kept as evidence.",
 
       "efs.title": "Transparent file encryption",
       "efs.hint": "Makes the credentials file ciphertext on disk: the workbench and you keep reading it normally (no effect on any feature), but a stolen, backed-up or cloud-synced copy cannot be decrypted without your Windows account.",
@@ -1067,6 +1105,17 @@ window.__ModuleLoader__.load({
     function AclBlock({ t, refresh, data, onMsg }) {
       const [busy, setBusy] = useState(false);
       const st = data || {};
+      const ins = st.inspect || null;
+      const healthy = !!(ins && ins.ok && ins.healthy === true);
+      const problems = (ins && Array.isArray(ins.problems)) ? ins.problems : [];
+      const showErr = st.lastError || problems.length > 0;
+      const errMsg = (err) => {
+        const code = err && err.code;
+        const key = "acl.problem." + code;
+        const mapped = t(key);
+        if (mapped && mapped !== key) return mapped;
+        return errText(err, t);
+      };
       const act = async (fn, what) => {
         setBusy(true);
         onMsg(null);
@@ -1075,7 +1124,7 @@ window.__ModuleLoader__.load({
           onMsg({ kind: "ok", lines: [t("acl.msgOk").replace("{what}", what)] });
           await refresh();
         } catch (err) {
-          onMsg({ kind: "err", lines: [errText(err, t)] });
+          onMsg({ kind: "err", lines: [errMsg(err)] });
         } finally {
           setBusy(false);
         }
@@ -1084,9 +1133,17 @@ window.__ModuleLoader__.load({
         e("div", { className: "dss-blockTitle" }, e(Dot, { ok: st.tightened === true, bad: st.tightened === false }),
           t("acl.title") + " — " + (st.tightened ? t("acl.tightened") : t("acl.default"))),
         e("div", { className: "dss-blockHint" }, t("acl.hint")),
+        e("div", { className: "dss-blockHint" }, t("acl.repairHint")),
+        showErr ? e("div", { className: "dss-msgErr" },
+          (problems.length ? problems.map((p) => { const k = "acl.problem." + p; const m = t(k); return e("div", { key: p }, m && m !== k ? m : p); }) : null),
+          st.lastError ? e("div", null, (function () { const k = "acl.problem." + st.lastError; const m = t(k); return m && m !== k ? m : st.lastError; })()) : null
+        ) : null,
         e("div", { className: "dss-kv" },
           st.since ? e(Kv, { k: t("acl.since"), v: fmtLocal(st.since) || String(st.since).slice(0, 16) }) : null,
-          st.owner ? e(Kv, { k: t("acl.owner"), v: st.owner }) : null
+          st.verifiedAt ? e(Kv, { k: t("acl.verified"), v: fmtLocal(st.verifiedAt) || String(st.verifiedAt).slice(0, 16) }) : null,
+          st.owner ? e(Kv, { k: t("acl.owner"), v: st.owner }) : null,
+          st.sid ? e(Kv, { k: t("acl.sid"), v: st.sid }) : null,
+          st.legacyRepair && st.legacyRepair.removed ? e(Kv, { k: "removedWrong", v: String(st.legacyRepair.removed.length) }) : null
         ),
         e("div", { className: "dss-actions" },
           st.tightened
@@ -1097,6 +1154,7 @@ window.__ModuleLoader__.load({
         ),
         e("details", { className: "dss-details" },
           e("summary", null, t("acl.tech")),
+          e("div", { className: "dss-sub" }, ins && ins.healthy === true ? t("acl.healthy") : t("acl.need")),
           st.currentAcl ? e("pre", { className: "dss-acl" }, st.currentAcl) : e("div", { className: "dss-sub" }, "—")
         )
       );
